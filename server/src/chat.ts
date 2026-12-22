@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logAiFailure, readAiErrorCode } from './aiLog.ts';
 import type { DbClientLike } from './simulator.ts';
 
 export type ChatMessage = {
@@ -178,12 +179,14 @@ export function createAiModerator(options: {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = performance.now();
 
     try {
       let rawText: string;
 
       if (provider === 'groq') {
-        const model = options.groqModel?.trim() || 'llama-3.1-8b-instant';
+        const model = options.groqModel?.trim() || 'openai/gpt-oss-20b';
+        const isReasoningModel = model.includes('gpt-oss');
         const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -193,7 +196,8 @@ export function createAiModerator(options: {
           body: JSON.stringify({
             model,
             temperature: 0,
-            max_tokens: 80,
+            max_completion_tokens: isReasoningModel ? 512 : 80,
+            ...(isReasoningModel ? { reasoning_effort: 'low' } : {}),
             response_format: { type: 'json_object' },
             messages: [
               { role: 'system', content: MODERATION_SYSTEM_PROMPT },
@@ -203,6 +207,12 @@ export function createAiModerator(options: {
           signal: controller.signal,
         });
         if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('chat', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
           return { status: 'unavailable', reason: `Groq moderation HTTP ${res.status}` };
         }
         const data = (await res.json()) as {
@@ -227,6 +237,12 @@ export function createAiModerator(options: {
           signal: controller.signal,
         });
         if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('chat', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
           return { status: 'unavailable', reason: `Gemini moderation HTTP ${res.status}` };
         }
         const data = (await res.json()) as {
@@ -238,6 +254,11 @@ export function createAiModerator(options: {
       const parsedJson = JSON.parse(rawText);
       const decision = aiDecisionSchema.safeParse(parsedJson);
       if (!decision.success) {
+        logAiFailure('chat', provider, {
+          status: 200,
+          code: 'invalid_schema',
+          elapsedMs: performance.now() - startedAt,
+        });
         return { status: 'unavailable', reason: 'Invalid moderation response' };
       }
 
@@ -252,6 +273,12 @@ export function createAiModerator(options: {
       return { status: 'allow' };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
+      const code = isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error';
+      logAiFailure('chat', provider, {
+        status: null,
+        code,
+        elapsedMs: performance.now() - startedAt,
+      });
       return {
         status: 'unavailable',
         reason: isAbort ? 'Moderation timed out' : 'Moderation request failed',

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logAiFailure, readAiErrorCode } from './aiLog.ts';
 import {
   computeScorecard,
   MAX_LEGAL_BALLS,
@@ -105,12 +106,14 @@ export function createAskClassifier(options: {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = performance.now();
     try {
       let rawText = '';
       const payload = JSON.stringify({ question });
 
       if (provider === 'groq') {
-        const model = options.groqModel?.trim() || 'llama-3.1-8b-instant';
+        const model = options.groqModel?.trim() || 'openai/gpt-oss-20b';
+        const isReasoningModel = model.includes('gpt-oss');
         const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -120,7 +123,8 @@ export function createAskClassifier(options: {
           body: JSON.stringify({
             model,
             temperature: 0,
-            max_tokens: 80,
+            max_completion_tokens: isReasoningModel ? 512 : 80,
+            ...(isReasoningModel ? { reasoning_effort: 'low' } : {}),
             response_format: { type: 'json_object' },
             messages: [
               { role: 'system', content: ASK_SYSTEM_PROMPT },
@@ -129,7 +133,15 @@ export function createAskClassifier(options: {
           }),
           signal: controller.signal,
         });
-        if (!res.ok) return { status: 'unavailable', reason: `Groq HTTP ${res.status}` };
+        if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('ask', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
+          return { status: 'unavailable', reason: `Groq HTTP ${res.status}` };
+        }
         const data = (await res.json()) as {
           choices?: { message?: { content?: string } }[];
         };
@@ -151,7 +163,15 @@ export function createAskClassifier(options: {
           }),
           signal: controller.signal,
         });
-        if (!res.ok) return { status: 'unavailable', reason: `Gemini HTTP ${res.status}` };
+        if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('ask', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
+          return { status: 'unavailable', reason: `Gemini HTTP ${res.status}` };
+        }
         const data = (await res.json()) as {
           candidates?: { content?: { parts?: { text?: string }[] } }[];
         };
@@ -160,10 +180,22 @@ export function createAskClassifier(options: {
 
       const parsed = askIntentSchema.safeParse(JSON.parse(rawText));
       if (!parsed.success) {
+        logAiFailure('ask', provider, {
+          status: 200,
+          code: 'invalid_schema',
+          elapsedMs: performance.now() - startedAt,
+        });
         return { status: 'unavailable', reason: 'Invalid classifier output' };
       }
       return { status: 'ok', intent: parsed.data };
-    } catch {
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const code = isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error';
+      logAiFailure('ask', provider, {
+        status: null,
+        code,
+        elapsedMs: performance.now() - startedAt,
+      });
       return { status: 'unavailable', reason: 'Classifier request failed or timed out' };
     } finally {
       clearTimeout(timer);

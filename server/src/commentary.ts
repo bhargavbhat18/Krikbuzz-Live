@@ -1,3 +1,4 @@
+import { logAiFailure, readAiErrorCode } from './aiLog.ts';
 import { TEAMS, type Ball } from './cricket.ts';
 import type { DbClientLike } from './simulator.ts';
 
@@ -213,10 +214,12 @@ export function createCommentaryGenerator(options: {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = performance.now();
     try {
       let line = '';
       if (provider === 'groq') {
-        const model = options.groqModel?.trim() || 'llama-3.1-8b-instant';
+        const model = options.groqModel?.trim() || 'openai/gpt-oss-20b';
+        const isReasoningModel = model.includes('gpt-oss');
         const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -226,7 +229,8 @@ export function createCommentaryGenerator(options: {
           body: JSON.stringify({
             model,
             temperature: 0.3,
-            max_tokens: 70,
+            max_completion_tokens: isReasoningModel ? 512 : 70,
+            ...(isReasoningModel ? { reasoning_effort: 'low' } : {}),
             messages: [
               { role: 'system', content: COMMENTARY_SYSTEM_PROMPT },
               { role: 'user', content: ballFacts },
@@ -234,7 +238,15 @@ export function createCommentaryGenerator(options: {
           }),
           signal: controller.signal,
         });
-        if (!res.ok) return fallback();
+        if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('commentary', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
+          return fallback();
+        }
         const data = (await res.json()) as {
           choices?: { message?: { content?: string } }[];
         };
@@ -252,7 +264,15 @@ export function createCommentaryGenerator(options: {
           }),
           signal: controller.signal,
         });
-        if (!res.ok) return fallback();
+        if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('commentary', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
+          return fallback();
+        }
         const data = (await res.json()) as {
           candidates?: { content?: { parts?: { text?: string }[] } }[];
         };
@@ -262,10 +282,21 @@ export function createCommentaryGenerator(options: {
       const cleaned = line.replace(/^["']|["']$/g, '').trim();
       const check = factCheckCommentary(cleaned, ball);
       if (!check.ok) {
+        logAiFailure('commentary', provider, {
+          status: 200,
+          code: 'fact_check_failed',
+          elapsedMs: performance.now() - startedAt,
+        });
         return fallback();
       }
       return { line: cleaned, source: 'ai' as const };
-    } catch {
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      logAiFailure('commentary', provider, {
+        status: null,
+        code: isAbort ? 'timeout' : 'request_error',
+        elapsedMs: performance.now() - startedAt,
+      });
       return fallback();
     } finally {
       clearTimeout(timer);
