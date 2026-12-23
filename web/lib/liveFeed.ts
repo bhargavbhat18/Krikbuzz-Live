@@ -1,4 +1,4 @@
-import type { Ball, ChatMessage, CommentaryMessage } from './types.ts';
+import type { Ball, ChatMessage, CommentaryMessage, SummaryMessage } from './types.ts';
 
 export type ConnectionStatus = 'live' | 'reconnecting' | 'offline';
 export type LoadPhase = 'loading' | 'ready' | 'error';
@@ -160,6 +160,7 @@ export type LiveMatchConnectionOptions = {
   onNewBalls?: (balls: Ball[]) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onCommentary?: (message: CommentaryMessage) => void;
+  onSummary?: (message: SummaryMessage) => void;
   onSocketOpen?: (isReconnect: boolean) => void;
   fetchImpl?: typeof fetch;
   WebSocketImpl?: SocketConstructor;
@@ -396,9 +397,13 @@ export class LiveMatchConnection {
 
     socket.onmessage = (event) => {
       if (this.disposed || this.socket !== socket) return;
-      let payload: Ball | ChatMessage | CommentaryMessage;
+      let payload: Ball | ChatMessage | CommentaryMessage | SummaryMessage;
       try {
-        payload = JSON.parse(String(event.data)) as Ball | ChatMessage | CommentaryMessage;
+        payload = JSON.parse(String(event.data)) as
+          | Ball
+          | ChatMessage
+          | CommentaryMessage
+          | SummaryMessage;
       } catch {
         return;
       }
@@ -408,6 +413,10 @@ export class LiveMatchConnection {
       }
       if (payload && (payload as CommentaryMessage).type === 'commentary') {
         this.opts.onCommentary?.(payload as CommentaryMessage);
+        return;
+      }
+      if (payload && (payload as SummaryMessage).type === 'summary') {
+        this.opts.onSummary?.(payload as SummaryMessage);
         return;
       }
       const ball = payload as Ball;

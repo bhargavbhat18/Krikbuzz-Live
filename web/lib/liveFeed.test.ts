@@ -446,3 +446,57 @@ test('LiveMatchConnection routes type:commentary messages separately without tou
 
   conn.dispose();
 });
+
+test('LiveMatchConnection routes type:summary messages separately without touching ball seq', async () => {
+  const sockets: FakeSocket[] = [];
+  const scheduler = new FakeScheduler();
+  const summariesSeen: string[] = [];
+  let lastState: LiveFeedSnapshot | null = null;
+
+  const conn = new LiveMatchConnection({
+    apiUrl: 'http://api.test',
+    wsUrl: 'ws://api.test/ws',
+    matchId: 'demo',
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ balls: [makeBall(1)] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch,
+    WebSocketImpl: class extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    },
+    setTimer: scheduler.setTimer,
+    clearTimer: scheduler.clearTimer,
+    isOnline: () => true,
+    onState: (s) => {
+      lastState = s;
+    },
+    onSummary: (msg) => summariesSeen.push(`${msg.cycle}:${msg.innings}:${msg.highlights.length}`),
+  });
+
+  await conn.start();
+  sockets[0].open();
+  sockets[0].onmessage?.({
+    data: JSON.stringify({
+      type: 'summary',
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      battingTeam: 'Mumbai Comets',
+      bowlingTeam: 'Bengaluru Pulse',
+      summary: 'Mumbai Comets posted 150/6 in 20.0 overs.',
+      highlights: ['Top scorer', 'Best bowler', 'Biggest over'],
+      source: 'template',
+      createdAt: '2026-12-23T06:00:00.000Z',
+    }),
+  });
+
+  assert.deepEqual(summariesSeen, ['1:1:3']);
+  assert.equal(lastState!.lastSeq, 1);
+  assert.equal(lastState!.balls.length, 1);
+
+  conn.dispose();
+});

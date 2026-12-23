@@ -55,3 +55,16 @@ CREATE TABLE IF NOT EXISTS commentary (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (match_id, seq)
 );
+
+CREATE TABLE IF NOT EXISTS innings_summaries (
+  match_id TEXT NOT NULL,
+  cycle INTEGER NOT NULL,
+  innings INTEGER NOT NULL CHECK (innings IN (1, 2)),
+  batting_team TEXT NOT NULL,
+  bowling_team TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  highlights JSONB NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('ai', 'template')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (match_id, cycle, innings)
+);

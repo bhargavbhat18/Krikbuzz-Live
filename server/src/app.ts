@@ -47,7 +47,18 @@ import {
   type CommentaryGeneratorFn,
   type CommentaryMessage,
 } from './commentary.ts';
-import { computeScorecard, deriveStateFromBalls, type Ball, type Outcome } from './cricket.ts';
+import { computeScorecard, deriveStateFromBalls, isOver, type Ball, type Outcome } from './cricket.ts';
+import {
+  computeInningsFacts,
+  createInningsSummaryGenerator,
+  loadSummaries,
+  saveInningsSummary,
+  SUMMARY_HISTORY_LIMIT,
+  summaryExists,
+  templateInningsSummary,
+  type SummaryGeneratorFn,
+  type SummaryMessage,
+} from './summary.ts';
 import {
   checkPredictionAllowed,
   getOpenPredictionTarget,
@@ -73,6 +84,7 @@ export type AppOptions = {
   chatRateLimitWindowMs?: number;
   chatModerator?: ModeratorFn;
   commentaryGenerator?: CommentaryGeneratorFn;
+  summaryGenerator?: SummaryGeneratorFn;
   askClassifier?: AskClassifierFn;
   askRateLimitMax?: number;
   askRateLimitWindowMs?: number;
@@ -129,6 +141,13 @@ export function createApp({
         ? Number(process.env.COMMENTARY_AI_RPM)
         : DEFAULT_COMMENTARY_AI_RPM,
   }),
+  summaryGenerator = createInningsSummaryGenerator({
+    groqApiKey: process.env.GROQ_API_KEY,
+    geminiApiKey: process.env.GEMINI_API_KEY,
+    provider: process.env.AI_PROVIDER || process.env.MODERATION_PROVIDER,
+    groqModel: process.env.GROQ_MODEL,
+    geminiModel: process.env.GEMINI_MODEL,
+  }),
   askClassifier = createAskClassifier({
     groqApiKey: process.env.GROQ_API_KEY,
     geminiApiKey: process.env.GEMINI_API_KEY,
@@ -165,6 +184,7 @@ export function createApp({
       send: (b: Ball) => void;
       sendChat: (m: ChatMessage) => void;
       sendCommentary: (c: CommentaryMessage) => void;
+      sendSummary: (s: SummaryMessage) => void;
     }
   >();
 
@@ -186,8 +206,15 @@ export function createApp({
     }
   };
 
+  const broadcastSummary = (matchId: string, message: SummaryMessage) => {
+    for (const c of clients.values()) {
+      if (c.match === matchId) c.sendSummary(message);
+    }
+  };
+
   const chatLimiter = createUserRateLimiter(chatRateLimitMax, chatRateLimitWindowMs);
   const askLimiter = createUserRateLimiter(askRateLimitMax, askRateLimitWindowMs);
+  const inFlightSummaries = new Set<string>();
 
   const generateAndBroadcastCommentary = async (matchId: string, ball: Ball) => {
     let result: { line: string; source: 'ai' | 'template' };
@@ -211,12 +238,64 @@ export function createApp({
     broadcastCommentary(matchId, msg);
   };
 
-  // Broadcast the ball FIRST so commentary generation never delays ball delivery.
+  const generateAndBroadcastSummary = async (
+    matchId: string,
+    cycle: number,
+    innings: 1 | 2,
+  ) => {
+    const key = `${matchId}:${cycle}:${innings}`;
+    if (inFlightSummaries.has(key)) return;
+    inFlightSummaries.add(key);
+    try {
+      if (await summaryExists(db, matchId, cycle, innings)) return;
+
+      const cycleBalls = (
+        await db.query(
+          "SELECT data FROM balls WHERE match_id=$1 AND COALESCE((data->>'cycle')::int, 1)=$2 ORDER BY seq",
+          [matchId, cycle],
+        )
+      ).rows.map((r) => r.data as Partial<Ball>);
+
+      const facts = computeInningsFacts(cycleBalls, cycle, innings, matchId);
+      if (!facts) return;
+
+      let content: { summary: string; highlights: [string, string, string]; source: 'ai' | 'template' };
+      try {
+        content = await summaryGenerator(facts);
+      } catch {
+        content = { ...templateInningsSummary(facts), source: 'template' };
+      }
+
+      const saved = await saveInningsSummary(db, {
+        matchId,
+        cycle,
+        innings,
+        battingTeam: facts.battingTeam,
+        bowlingTeam: facts.bowlingTeam,
+        summary: content.summary,
+        highlights: content.highlights,
+        source: content.source,
+      });
+
+      if (saved) {
+        broadcastSummary(matchId, saved);
+      }
+    } catch {
+      // Summary errors must never affect the live match feed.
+    } finally {
+      inFlightSummaries.delete(key);
+    }
+  };
+
+  // Broadcast the ball FIRST so commentary and innings summary never delay ball delivery.
   const { simulateBall, withMatchLock } = createSimulator(
     db,
     (matchId, ball) => {
       broadcast(matchId, ball);
       void generateAndBroadcastCommentary(matchId, ball);
+      if (isOver(ball)) {
+        void generateAndBroadcastSummary(matchId, ball.cycle, ball.innings === 2 ? 2 : 1);
+      }
     },
     nextOutcome,
   );
@@ -538,6 +617,23 @@ export function createApp({
     }
   });
 
+  app.get('/api/matches/:id/summaries', async (req, res) => {
+    const parsedId = matchIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json(formatZodError(parsedId.error));
+      return;
+    }
+    const rawLimit = Number(req.query.limit);
+    const limit =
+      Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 50) : SUMMARY_HISTORY_LIMIT;
+    try {
+      const summaries = await loadSummaries(db, parsedId.data, limit);
+      res.json({ matchId: parsedId.data, summaries });
+    } catch {
+      res.status(500).json({ error: 'Could not load innings summaries' });
+    }
+  });
+
   app.post('/api/matches/:id/ask', requireAuth, async (req, res) => {
     const parsedId = matchIdSchema.safeParse(req.params.id);
     if (!parsedId.success) {
@@ -623,6 +719,11 @@ export function createApp({
         }
       },
       sendCommentary: writeCommentary,
+      sendSummary: (s) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(s));
+        }
+      },
     });
     ws.on('close', () => clients.delete(ws));
     ws.on('error', () => ws.terminate());
@@ -677,5 +778,15 @@ export function createApp({
       await reconcilePendingPredictions(client, matchId, rows);
     });
 
-  return { app, server, wss, simulateBall, withMatchLock, reconcileMatch, startSimulator, stopSimulator };
+  return {
+    app,
+    server,
+    wss,
+    simulateBall,
+    withMatchLock,
+    reconcileMatch,
+    generateAndBroadcastSummary,
+    startSimulator,
+    stopSimulator,
+  };
 }

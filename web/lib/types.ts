@@ -158,3 +158,16 @@ export type CommentaryMessage = {
   line: string;
   source: 'ai' | 'template';
 };
+
+export type SummaryMessage = {
+  type: 'summary';
+  matchId: string;
+  cycle: number;
+  innings: 1 | 2;
+  battingTeam: string;
+  bowlingTeam: string;
+  summary: string;
+  highlights: [string, string, string];
+  source: 'ai' | 'template';
+  createdAt: string;
+};

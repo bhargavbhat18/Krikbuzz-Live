@@ -261,7 +261,8 @@ class PredictionTestPool implements PoolLike {
 
     if (
       sql.startsWith('INSERT INTO commentary') ||
-      sql.startsWith('SELECT match_id, seq, line, source FROM commentary')
+      sql.startsWith('SELECT match_id, seq, line, source FROM commentary') ||
+      sql.includes('innings_summaries')
     ) {
       return { rows: [] };
     }

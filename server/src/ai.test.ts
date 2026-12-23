@@ -105,7 +105,7 @@ class AiTestPool implements PoolLike {
           .sort((a, b) => a.seq - b.seq),
       };
     }
-    if (sql.startsWith('UPDATE predictions SET')) {
+    if (sql.startsWith('UPDATE predictions SET') || sql.includes('innings_summaries')) {
       return { rows: [] };
     }
     throw new Error(`Unexpected SQL in AiTestPool: ${sql}`);

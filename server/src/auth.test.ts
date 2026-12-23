@@ -161,7 +161,8 @@ class InMemoryPool implements PoolLike {
       sql.startsWith("UPDATE predictions SET status = 'scored'") ||
       sql.startsWith("UPDATE predictions SET status = 'void'") ||
       sql.startsWith('INSERT INTO commentary') ||
-      sql.startsWith('SELECT match_id, seq, line, source FROM commentary')
+      sql.startsWith('SELECT match_id, seq, line, source FROM commentary') ||
+      sql.includes('innings_summaries')
     ) {
       return { rows: [] };
     }

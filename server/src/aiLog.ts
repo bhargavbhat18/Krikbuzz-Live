@@ -11,7 +11,7 @@ export async function readAiErrorCode(res: Response): Promise<string> {
 }
 
 export function logAiFailure(
-  feature: 'ask' | 'chat' | 'commentary',
+  feature: 'ask' | 'chat' | 'commentary' | 'summary',
   provider: 'groq' | 'gemini',
   details: { status: number | null; code: string; elapsedMs: number },
 ): void {

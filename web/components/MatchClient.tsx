@@ -14,6 +14,7 @@ import {
   type LiveFeedSnapshot,
 } from '@/lib/liveFeed';
 import { fetchLeaderboard, fetchPredictions } from '@/lib/predictions';
+import { fetchSummaries, mergeSummaries } from '@/lib/summaries';
 import type {
   Ball,
   ChatMessage,
@@ -22,12 +23,14 @@ import type {
   MatchScorecard,
   OpenOverTarget,
   PredictionRecord,
+  SummaryMessage,
 } from '@/lib/types';
 import { AskPanel } from './AskPanel';
 import { ChatPanel } from './ChatPanel';
 import { PredictionsPanel } from './PredictionsPanel';
 import { ScorecardView } from './ScorecardView';
 import { AUTH_CHANGE_EVENT } from './SiteHeader';
+import { SummaryCard } from './SummaryCard';
 
 type TabKey = 'feed' | 'scorecard' | 'predictions' | 'chat' | 'ask';
 const TAB_ORDER: readonly TabKey[] = ['feed', 'scorecard', 'predictions', 'chat', 'ask'];
@@ -143,6 +146,17 @@ export function MatchClient() {
   const [chatLoading, setChatLoading] = useState(true);
   const [chatError, setChatError] = useState<string | null>(null);
   const [commentaryBySeq, setCommentaryBySeq] = useState<Record<number, CommentaryMessage>>({});
+  const [summaries, setSummaries] = useState<SummaryMessage[]>([]);
+
+  const loadSummaries = useCallback(async () => {
+    try {
+      const items = await fetchSummaries(matchId, 20);
+      if (items.length === 0) return;
+      setSummaries((prev) => mergeSummaries(prev, items));
+    } catch {
+      // Summary load failures never block live scores.
+    }
+  }, [matchId]);
 
   const connectionRef = useRef<LiveMatchConnection | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -265,6 +279,7 @@ export function MatchClient() {
     void loadScorecard();
     void loadChat();
     void loadCommentary();
+    void loadSummaries();
 
     const connection = new LiveMatchConnection({
       apiUrl,
@@ -291,10 +306,14 @@ export function MatchClient() {
       onCommentary: (commentary) => {
         setCommentaryBySeq((prev) => ({ ...prev, [commentary.seq]: commentary }));
       },
+      onSummary: (summary) => {
+        setSummaries((prev) => mergeSummaries(prev, [summary]));
+      },
       onSocketOpen: () => {
-        // Reload last 50 messages and saved commentary on initial open and reconnect.
+        // Reload last 50 messages, saved commentary, and innings summaries on open/reconnect.
         void loadChat();
         void loadCommentary();
+        void loadSummaries();
       },
       onAnnouncement: (message) => {
         // Clear then set on next frame so repeated announcements still read out.
@@ -322,6 +341,7 @@ export function MatchClient() {
     void loadPredictionsAndBoard();
     void loadChat();
     void loadCommentary();
+    void loadSummaries();
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -686,7 +706,9 @@ export function MatchClient() {
               role="tabpanel"
               aria-labelledby="tab-feed"
               hidden={activeTab !== 'feed'}
+              className="space-y-3"
             >
+              <SummaryCard summaries={summaries} />
               {feedBalls.length === 0 ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
                   No balls bowled yet. Live deliveries will appear here as soon as the match begins.
