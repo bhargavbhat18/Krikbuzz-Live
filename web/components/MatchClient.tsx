@@ -29,6 +29,7 @@ import type {
 import { AskPanel } from './AskPanel';
 import { ChatPanel } from './ChatPanel';
 import { PredictionsPanel } from './PredictionsPanel';
+import { PushToggle } from './PushToggle';
 import { ScorecardView } from './ScorecardView';
 import { AUTH_CHANGE_EVENT } from './SiteHeader';
 import { SummaryCard } from './SummaryCard';
@@ -657,6 +658,8 @@ export function MatchClient() {
               </div>
             </div>
           </section>
+
+          <PushToggle matchId={matchId} token={authToken} />
 
           {/* Accessible Tabs: Feed | Scorecard | Predict | Chat | Ask */}
           <div className="space-y-3">

@@ -68,6 +68,14 @@ import {
   predictionSchema,
   reconcilePendingPredictions,
 } from './predictions.ts';
+import {
+  createPushNotifier,
+  deletePushSubscription,
+  pushSubscriptionSchema,
+  pushUnsubscribeSchema,
+  savePushSubscription,
+  type PushNotifier,
+} from './push.ts';
 import { createSimulator, loadLatestCycleBalls, type PoolLike } from './simulator.ts';
 
 export const MATCH = 'demo';
@@ -85,6 +93,7 @@ export type AppOptions = {
   chatModerator?: ModeratorFn;
   commentaryGenerator?: CommentaryGeneratorFn;
   summaryGenerator?: SummaryGeneratorFn;
+  pushNotifier?: PushNotifier;
   askClassifier?: AskClassifierFn;
   askRateLimitMax?: number;
   askRateLimitWindowMs?: number;
@@ -147,6 +156,12 @@ export function createApp({
     provider: process.env.AI_PROVIDER || process.env.MODERATION_PROVIDER,
     groqModel: process.env.GROQ_MODEL,
     geminiModel: process.env.GEMINI_MODEL,
+  }),
+  pushNotifier = createPushNotifier({
+    db,
+    publicKey: process.env.VAPID_PUBLIC_KEY,
+    privateKey: process.env.VAPID_PRIVATE_KEY,
+    subject: process.env.VAPID_SUBJECT,
   }),
   askClassifier = createAskClassifier({
     groqApiKey: process.env.GROQ_API_KEY,
@@ -287,7 +302,7 @@ export function createApp({
     }
   };
 
-  // Broadcast the ball FIRST so commentary and innings summary never delay ball delivery.
+  // Broadcast the ball FIRST so commentary, summary, and push never delay ball delivery.
   const { simulateBall, withMatchLock } = createSimulator(
     db,
     (matchId, ball) => {
@@ -295,6 +310,9 @@ export function createApp({
       void generateAndBroadcastCommentary(matchId, ball);
       if (isOver(ball)) {
         void generateAndBroadcastSummary(matchId, ball.cycle, ball.innings === 2 ? 2 : 1);
+      }
+      if (ball.wicket) {
+        void pushNotifier.notifyWicket(matchId, ball).catch(() => undefined);
       }
     },
     nextOutcome,
@@ -334,7 +352,7 @@ export function createApp({
       res.setHeader('Vary', 'Origin');
       if (isOriginAllowed(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
         if (req.method === 'OPTIONS') {
           res.status(204).end();
@@ -631,6 +649,60 @@ export function createApp({
       res.json({ matchId: parsedId.data, summaries });
     } catch {
       res.status(500).json({ error: 'Could not load innings summaries' });
+    }
+  });
+
+  app.get('/api/push/public-key', (_req, res) => {
+    res.json({
+      enabled: pushNotifier.enabled,
+      publicKey: pushNotifier.publicKey,
+    });
+  });
+
+  app.post('/api/matches/:id/push/subscribe', async (req, res) => {
+    const parsedId = matchIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json(formatZodError(parsedId.error));
+      return;
+    }
+    if (!pushNotifier.enabled) {
+      res.status(503).json({ error: 'Push notifications are not configured on the server' });
+      return;
+    }
+    const parsedBody = pushSubscriptionSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json(formatZodError(parsedBody.error));
+      return;
+    }
+    const optionalUser = readOptionalUser(req.headers.authorization);
+    try {
+      await savePushSubscription(db, parsedId.data, optionalUser?.id ?? null, {
+        endpoint: parsedBody.data.endpoint,
+        p256dh: parsedBody.data.keys.p256dh,
+        auth: parsedBody.data.keys.auth,
+      });
+      res.status(201).json({ subscribed: true });
+    } catch {
+      res.status(500).json({ error: 'Could not save push subscription' });
+    }
+  });
+
+  app.delete('/api/matches/:id/push/subscribe', async (req, res) => {
+    const parsedId = matchIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json(formatZodError(parsedId.error));
+      return;
+    }
+    const parsedBody = pushUnsubscribeSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json(formatZodError(parsedBody.error));
+      return;
+    }
+    try {
+      await deletePushSubscription(db, parsedBody.data.endpoint);
+      res.json({ subscribed: false });
+    } catch {
+      res.status(500).json({ error: 'Could not remove push subscription' });
     }
   });
 
