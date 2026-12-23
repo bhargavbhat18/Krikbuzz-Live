@@ -68,6 +68,19 @@ import {
   predictionSchema,
   reconcilePendingPredictions,
 } from './predictions.ts';
+import {
+  createClusterInstanceId,
+  type ClusterAdapter,
+  type ClusterEvent,
+} from './cluster.ts';
+import {
+  createPushNotifier,
+  deletePushSubscription,
+  pushSubscriptionSchema,
+  pushUnsubscribeSchema,
+  savePushSubscription,
+  type PushNotifier,
+} from './push.ts';
 import { createSimulator, loadLatestCycleBalls, type PoolLike } from './simulator.ts';
 
 export const MATCH = 'demo';
@@ -85,6 +98,9 @@ export type AppOptions = {
   chatModerator?: ModeratorFn;
   commentaryGenerator?: CommentaryGeneratorFn;
   summaryGenerator?: SummaryGeneratorFn;
+  pushNotifier?: PushNotifier;
+  cluster?: ClusterAdapter;
+  instanceId?: string;
   askClassifier?: AskClassifierFn;
   askRateLimitMax?: number;
   askRateLimitWindowMs?: number;
@@ -148,6 +164,14 @@ export function createApp({
     groqModel: process.env.GROQ_MODEL,
     geminiModel: process.env.GEMINI_MODEL,
   }),
+  pushNotifier = createPushNotifier({
+    db,
+    publicKey: process.env.VAPID_PUBLIC_KEY,
+    privateKey: process.env.VAPID_PRIVATE_KEY,
+    subject: process.env.VAPID_SUBJECT,
+  }),
+  cluster,
+  instanceId = createClusterInstanceId(),
   askClassifier = createAskClassifier({
     groqApiKey: process.env.GROQ_API_KEY,
     geminiApiKey: process.env.GEMINI_API_KEY,
@@ -188,32 +212,93 @@ export function createApp({
     }
   >();
 
-  const broadcast = (matchId: string, ball: Ball) => {
+  const broadcastLocal = (matchId: string, ball: Ball) => {
     for (const c of clients.values()) {
       if (c.match === matchId) c.send(ball);
     }
   };
 
-  const broadcastChat = (matchId: string, message: ChatMessage) => {
+  const broadcastChatLocal = (matchId: string, message: ChatMessage) => {
     for (const c of clients.values()) {
       if (c.match === matchId) c.sendChat(message);
     }
   };
 
-  const broadcastCommentary = (matchId: string, message: CommentaryMessage) => {
+  const broadcastCommentaryLocal = (matchId: string, message: CommentaryMessage) => {
     for (const c of clients.values()) {
       if (c.match === matchId) c.sendCommentary(message);
     }
   };
 
-  const broadcastSummary = (matchId: string, message: SummaryMessage) => {
+  const broadcastSummaryLocal = (matchId: string, message: SummaryMessage) => {
     for (const c of clients.values()) {
       if (c.match === matchId) c.sendSummary(message);
     }
   };
 
+  const publishCluster = (event: ClusterEvent) => {
+    if (!cluster) return;
+    void cluster.publish(event).catch(() => {
+      // Never block or crash local live delivery if Redis publish transiently fails.
+    });
+  };
+
+  const broadcast = (matchId: string, ball: Ball) => {
+    broadcastLocal(matchId, ball);
+    publishCluster({ kind: 'ball', matchId, payload: ball });
+  };
+
+  const broadcastChat = (matchId: string, message: ChatMessage) => {
+    broadcastChatLocal(matchId, message);
+    publishCluster({ kind: 'chat', matchId, payload: message });
+  };
+
+  const broadcastCommentary = (matchId: string, message: CommentaryMessage) => {
+    broadcastCommentaryLocal(matchId, message);
+    publishCluster({ kind: 'commentary', matchId, payload: message });
+  };
+
+  const broadcastSummary = (matchId: string, message: SummaryMessage) => {
+    broadcastSummaryLocal(matchId, message);
+    publishCluster({ kind: 'summary', matchId, payload: message });
+  };
+
+  let unsubscribeCluster: (() => void) | null = null;
+  const clusterReady = cluster
+    ? cluster
+        .subscribe((event) => {
+          if (event.kind === 'ball') {
+            broadcastLocal(event.matchId, event.payload);
+          } else if (event.kind === 'chat') {
+            broadcastChatLocal(event.matchId, event.payload);
+          } else if (event.kind === 'commentary') {
+            broadcastCommentaryLocal(event.matchId, event.payload);
+          } else if (event.kind === 'summary') {
+            broadcastSummaryLocal(event.matchId, event.payload);
+          }
+        })
+        .then((unsub) => {
+          unsubscribeCluster = unsub;
+        })
+    : Promise.resolve();
+
   const chatLimiter = createUserRateLimiter(chatRateLimitMax, chatRateLimitWindowMs);
   const askLimiter = createUserRateLimiter(askRateLimitMax, askRateLimitWindowMs);
+
+  const checkChatLimit = async (userId: number) => {
+    if (cluster) {
+      return cluster.checkRateLimit(`chat:${userId}`, chatRateLimitMax, chatRateLimitWindowMs);
+    }
+    return chatLimiter.check(userId);
+  };
+
+  const checkAskLimit = async (userId: number) => {
+    if (cluster) {
+      return cluster.checkRateLimit(`ask:${userId}`, askRateLimitMax, askRateLimitWindowMs);
+    }
+    return askLimiter.check(userId);
+  };
+
   const inFlightSummaries = new Set<string>();
 
   const generateAndBroadcastCommentary = async (matchId: string, ball: Ball) => {
@@ -287,7 +372,7 @@ export function createApp({
     }
   };
 
-  // Broadcast the ball FIRST so commentary and innings summary never delay ball delivery.
+  // Broadcast the ball FIRST so commentary, summary, and push never delay ball delivery.
   const { simulateBall, withMatchLock } = createSimulator(
     db,
     (matchId, ball) => {
@@ -295,6 +380,9 @@ export function createApp({
       void generateAndBroadcastCommentary(matchId, ball);
       if (isOver(ball)) {
         void generateAndBroadcastSummary(matchId, ball.cycle, ball.innings === 2 ? 2 : 1);
+      }
+      if (ball.wicket) {
+        void pushNotifier.notifyWicket(matchId, ball).catch(() => undefined);
       }
     },
     nextOutcome,
@@ -334,7 +422,7 @@ export function createApp({
       res.setHeader('Vary', 'Origin');
       if (isOriginAllowed(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
         if (req.method === 'OPTIONS') {
           res.status(204).end();
@@ -555,12 +643,18 @@ export function createApp({
     }
 
     const userId = req.user!.id;
-    const rateCheck = chatLimiter.check(userId);
+    let rateCheck: { allowed: boolean; retryAfterSec?: number };
+    try {
+      rateCheck = await checkChatLimit(userId);
+    } catch {
+      res.status(503).json({ error: 'Rate limit service unavailable. Please try again shortly.' });
+      return;
+    }
     if (!rateCheck.allowed) {
-      res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+      res.setHeader('Retry-After', String(rateCheck.retryAfterSec ?? 1));
       res.status(429).json({
         error: 'Rate limit exceeded: max 5 messages per 10 seconds',
-        retryAfterSec: rateCheck.retryAfterSec,
+        retryAfterSec: rateCheck.retryAfterSec ?? 1,
       });
       return;
     }
@@ -634,6 +728,60 @@ export function createApp({
     }
   });
 
+  app.get('/api/push/public-key', (_req, res) => {
+    res.json({
+      enabled: pushNotifier.enabled,
+      publicKey: pushNotifier.publicKey,
+    });
+  });
+
+  app.post('/api/matches/:id/push/subscribe', async (req, res) => {
+    const parsedId = matchIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json(formatZodError(parsedId.error));
+      return;
+    }
+    if (!pushNotifier.enabled) {
+      res.status(503).json({ error: 'Push notifications are not configured on the server' });
+      return;
+    }
+    const parsedBody = pushSubscriptionSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json(formatZodError(parsedBody.error));
+      return;
+    }
+    const optionalUser = readOptionalUser(req.headers.authorization);
+    try {
+      await savePushSubscription(db, parsedId.data, optionalUser?.id ?? null, {
+        endpoint: parsedBody.data.endpoint,
+        p256dh: parsedBody.data.keys.p256dh,
+        auth: parsedBody.data.keys.auth,
+      });
+      res.status(201).json({ subscribed: true });
+    } catch {
+      res.status(500).json({ error: 'Could not save push subscription' });
+    }
+  });
+
+  app.delete('/api/matches/:id/push/subscribe', async (req, res) => {
+    const parsedId = matchIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json(formatZodError(parsedId.error));
+      return;
+    }
+    const parsedBody = pushUnsubscribeSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json(formatZodError(parsedBody.error));
+      return;
+    }
+    try {
+      await deletePushSubscription(db, parsedBody.data.endpoint);
+      res.json({ subscribed: false });
+    } catch {
+      res.status(500).json({ error: 'Could not remove push subscription' });
+    }
+  });
+
   app.post('/api/matches/:id/ask', requireAuth, async (req, res) => {
     const parsedId = matchIdSchema.safeParse(req.params.id);
     if (!parsedId.success) {
@@ -645,12 +793,18 @@ export function createApp({
       res.status(400).json(formatZodError(parsedBody.error));
       return;
     }
-    const rateCheck = askLimiter.check(req.user!.id);
+    let rateCheck: { allowed: boolean; retryAfterSec?: number };
+    try {
+      rateCheck = await checkAskLimit(req.user!.id);
+    } catch {
+      res.status(503).json({ error: 'Rate limit service unavailable. Please try again shortly.' });
+      return;
+    }
     if (!rateCheck.allowed) {
-      res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+      res.setHeader('Retry-After', String(rateCheck.retryAfterSec ?? 1));
       res.status(429).json({
         error: 'Rate limit exceeded. Please wait before asking another question.',
-        retryAfterSec: rateCheck.retryAfterSec,
+        retryAfterSec: rateCheck.retryAfterSec ?? 1,
       });
       return;
     }
@@ -693,43 +847,80 @@ export function createApp({
     },
   });
 
+  const trackBounded = (set: Set<string>, key: string, max = 250) => {
+    if (set.has(key)) return false;
+    set.add(key);
+    if (set.size > max) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    return true;
+  };
+
   wss.on('connection', async (ws, req) => {
     const url = new URL(req.url!, 'http://x');
     const match = url.searchParams.get('matchId') ?? MATCH;
     let last = toSeq(url.searchParams.get('since'));
     const initialSince = last;
     let buffer: Ball[] | null = [];
+    let backfilling = false;
+    const seenChats = new Set<string>();
+    const seenCommentary = new Set<string>();
+    const seenSummaries = new Set<string>();
+
+    const backfill = async () => {
+      if (backfilling || ws.readyState !== WebSocket.OPEN) return;
+      backfilling = true;
+      try {
+        const missed = await ballsSince(match, last);
+        for (const b of missed) {
+          if (b.seq > last && ws.readyState === WebSocket.OPEN) {
+            last = b.seq;
+            ws.send(JSON.stringify(b));
+          }
+        }
+      } catch {
+        // Retry on next delivery if transient DB error occurs.
+      } finally {
+        backfilling = false;
+      }
+    };
+
     const write = (b: Ball) => {
       if (b.seq <= last || ws.readyState !== WebSocket.OPEN) return;
+      if (b.seq > last + 1) {
+        void backfill();
+        return;
+      }
       last = b.seq;
       ws.send(JSON.stringify(b));
     };
     const writeCommentary = (c: CommentaryMessage) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(c));
-      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!trackBounded(seenCommentary, String(c.seq))) return;
+      ws.send(JSON.stringify(c));
     };
     // Register before reading history, so no ball falls in the gap.
     clients.set(ws, {
       match,
       send: (b) => (buffer ? buffer.push(b) : write(b)),
       sendChat: (m) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(m));
-        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!trackBounded(seenChats, String(m.id))) return;
+        ws.send(JSON.stringify(m));
       },
       sendCommentary: writeCommentary,
       sendSummary: (s) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(s));
-        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!trackBounded(seenSummaries, `${s.cycle}:${s.innings}`)) return;
+        ws.send(JSON.stringify(s));
       },
     });
     ws.on('close', () => clients.delete(ws));
     ws.on('error', () => ws.terminate());
     try {
       (await ballsSince(match, last)).forEach(write);
-      buffer.forEach(write);
+      buffer.sort((a, b) => a.seq - b.seq).forEach(write);
       buffer = null;
       try {
         (await loadCommentarySince(db, match, initialSince)).forEach(writeCommentary);
@@ -742,32 +933,97 @@ export function createApp({
   });
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let leaseTimer: ReturnType<typeof setInterval> | null = null;
   let running = false;
+  let isLeader = false;
+
+  const scheduleTick = (delayMs = tickIntervalMs) => {
+    if (!running || timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void tick();
+    }, delayMs);
+  };
 
   const tick = async () => {
     if (!running) return;
+    if (cluster) {
+      let holds = false;
+      try {
+        holds = await cluster.tryAcquireOrRenewLease(MATCH, instanceId, cluster.leaseTtlMs);
+      } catch {
+        holds = false;
+      }
+      isLeader = holds;
+      if (!holds) {
+        return;
+      }
+    }
     try {
       await simulateBall(MATCH);
     } catch (e) {
       console.error('tick failed', e);
     }
-    if (running) {
-      timer = setTimeout(tick, tickIntervalMs);
+    if (running && (!cluster || isLeader)) {
+      scheduleTick(tickIntervalMs);
+    }
+  };
+
+  const pollLease = async () => {
+    if (!running || !cluster) return;
+    try {
+      const holds = await cluster.tryAcquireOrRenewLease(MATCH, instanceId, cluster.leaseTtlMs);
+      const becameLeader = holds && !isLeader;
+      isLeader = holds;
+      if (becameLeader) {
+        scheduleTick(0);
+      } else if (!holds && timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    } catch {
+      isLeader = false;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
     }
   };
 
   const startSimulator = () => {
     if (running) return;
     running = true;
-    tick();
+    if (!cluster) {
+      isLeader = true;
+      void tick();
+      return;
+    }
+    void pollLease();
+    leaseTimer = setInterval(() => {
+      void pollLease();
+    }, cluster.leaseRenewIntervalMs);
   };
 
   const stopSimulator = () => {
     running = false;
+    const wasLeader = isLeader;
+    isLeader = false;
     if (timer) {
       clearTimeout(timer);
       timer = null;
     }
+    if (leaseTimer) {
+      clearInterval(leaseTimer);
+      leaseTimer = null;
+    }
+    if (cluster && wasLeader) {
+      void cluster.releaseLease(MATCH, instanceId).catch(() => undefined);
+    }
+  };
+
+  const stopCluster = () => {
+    unsubscribeCluster?.();
+    unsubscribeCluster = null;
   };
 
   const reconcileMatch = (matchId: string) =>
@@ -788,5 +1044,8 @@ export function createApp({
     generateAndBroadcastSummary,
     startSimulator,
     stopSimulator,
+    stopCluster,
+    clusterReady,
+    isLeader: () => isLeader,
   };
 }

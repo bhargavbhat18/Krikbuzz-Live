@@ -5,6 +5,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'Krikbuzz Live',
   description: 'Live ball-by-ball cricket scores, commentary feed, and scorecard.',
+  manifest: '/manifest.webmanifest',
 };
 
 export default function RootLayout({

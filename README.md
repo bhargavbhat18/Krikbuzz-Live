@@ -19,7 +19,10 @@ A live T20 cricket scoreboard, prediction game, fan chat, and match Q&A app buil
 - **Predictions & leaderboard:** Logged-in fans predict runs for the single next open over (`"0-5"`, `"6-10"`, `"11+"`). Predictions lock on the first delivery of that over (including wides and no-balls). Scoring is atomic (`10` exact, `3` neighbouring, `0` otherwise), including extras. The leaderboard returns rank, name, and points (no emails).
 - **Fan chat with moderation:** Logged-in fans send 1–300 character messages (max 5 per 10 seconds per user). Messages pass a local English/Hindi/Kannada/romanised blocklist, then AI moderation with a 2-second timeout. Blocked messages return `422`. If moderation fails or times out, nothing is posted and the API returns `503`. The UI renders messages as plain text.
 - **Non-blocking AI commentary:** One line per ball generated after broadcasting the ball, fact-checked against that ball's data, saved in Postgres, and sent as `type: "commentary"`. Uses a per-minute budget (`COMMENTARY_AI_RPM`) that reserves room for wickets, boundaries, and end-of-over balls; everything else or any failed/rejected line falls back to a template sentence.
-- **Ask the match:** `POST /api/matches/:id/ask` answers factual questions about the current match cycle using stored balls only. The AI only picks a query type and optional player/innings; code calculates every number.
+- **AI innings summary:** When an innings ends, generates a short summary with exactly 3 highlights from code-computed facts (never blocking the live feed), fact-checked with template fallback, saved once per `(match_id, cycle, innings)`, returned at `GET /api/matches/:id/summaries`, and broadcast as `type: "summary"`.
+- **Ask the match (with voice):** `POST /api/matches/:id/ask` answers factual questions about the current match cycle using stored balls only. The AI only picks a query type and optional player/innings; code calculates every number. The `Ask` tab also supports `en-IN` voice input (`SpeechRecognition`), spoken answers (`speechSynthesis` with Stop/Mute), and an off-by-default "Read commentary aloud" switch that speaks only new live lines (never backlog).
+- **Wicket push notifications:** Opt-in Web Push alerts via a service worker (`web/public/sw.js`) and VAPID keys in environment variables. Subscriptions are stored in PostgreSQL, expired (`404`/`410`) endpoints are deleted automatically, and push sending runs after ball broadcast so it never delays the live feed. On iPhone/iPad, the UI explains that the app must be added to the Home Screen first (`Share → Add to Home Screen`).
+- **Optional multi-instance mode (Redis):** When `REDIS_URL` is set, instances share `ball`, `chat`, `commentary`, and `summary` events over Redis pub/sub, elect a single simulator leader via a TTL lease with safe failover, and share sliding-window rate limits for chat and ask. When `REDIS_URL` is unset, the server runs unchanged as a single instance.
 - **Mobile-first UI (`web/`):** Built for 360px phones first, with semantic HTML, keyboard-accessible tabs (`Feed`, `Scorecard`, `Predict`, `Chat`, `Ask`), visible focus outlines, loading/empty/error states with Retry, and a polite screen-reader announcement for wickets and boundaries only.
 
 ## Architecture
@@ -88,6 +91,8 @@ node server/load-test.mjs wss://krikbuzz-live-hcnu.onrender.com/ws 50
 - `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-2.0-flash`)
 - `COMMENTARY_AI_RPM` (default `12`)
 - `ASK_RATE_LIMIT_MAX` (default `10` per minute per user)
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (optional; enables Web Push wicket notifications, generate with `npx web-push generate-vapid-keys`)
+- `REDIS_URL` (optional; enables Redis pub/sub fan-out, single-leader simulator election, and shared chat/ask rate limits across instances)
 
 **Frontend (`web/.env.local` and Vercel):**
 - `NEXT_PUBLIC_API_URL` (`https://krikbuzz-live-hcnu.onrender.com`)
@@ -105,6 +110,8 @@ Defined in `server/src/schema.sql`:
 | `predictions` | `id`, `user_id` FK, `match_id`, `cycle`, `innings` (`1`/`2`), `over_num` (`0..19`), `bucket` (`'0-5'`/`'6-10'`/`'11+'`), `status` (`'pending'`/`'scored'`/`'void'`), `actual_runs`, `points`, `created_at`, `scored_at`. Unique `(user_id, match_id, cycle, innings, over_num)`. |
 | `chat_messages` | `id`, `match_id`, `user_id` FK, `user_name`, `text` (`1..300` chars), `created_at`. Indexed by `(match_id, id DESC)`. |
 | `commentary` | `match_id`, `seq` (PK `(match_id, seq)`), `line`, `source` (`'ai'`/`'template'`), `created_at`. |
+| `innings_summaries` | `match_id`, `cycle`, `innings` (PK `(match_id, cycle, innings)`), `batting_team`, `bowling_team`, `summary`, `highlights` (`JSONB`), `source` (`'ai'`/`'template'`), `created_at`. |
+| `push_subscriptions` | `id`, `match_id`, `user_id` FK (`ON DELETE SET NULL`), `endpoint` (unique), `p256dh`, `auth`, `created_at`. |
 
 If your database had old demo balls saved before player names were added, the app still runs without crashing. To start fresh with player names on every ball, run `DELETE FROM balls WHERE match_id = 'demo';` once in Postgres.
 
@@ -117,6 +124,10 @@ If your database had old demo balls saved before player names were added, the ap
 | `GET /api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` strictly after `since`, ordered by `seq`. |
 | `GET /api/matches/:id/scorecard` | Public | Full scorecard for the current match cycle (`batting`, `bowling`, `extras`, `total`, `wickets`, `overs`, `runRate`, `target`, `innings[]`). |
 | `GET /api/matches/:id/commentary?since=<seq>` | Public | `{ "commentary": [...] }` saved commentary lines after `since`. |
+| `GET /api/matches/:id/summaries` | Public | `{ "matchId": "...", "summaries": [...] }` saved innings summaries (newest first). |
+| `GET /api/push/public-key` | Public | `{ "enabled": true/false, "publicKey": "..." \| null }`. |
+| `POST /api/matches/:id/push/subscribe` | Optional Bearer | Saves Web Push subscription (`201`). `400` invalid endpoint/keys, `503` if VAPID keys are not set. |
+| `DELETE /api/matches/:id/push/subscribe` | Public | Removes a Web Push subscription by `{ endpoint }` (`200`). |
 | `POST /api/auth/signup` | Public (rate limited) | `{ email, password, name }` → `201 { token, user }` (always `role: "fan"`). `400` bad input, `409` duplicate email, `429` rate limit. |
 | `POST /api/auth/login` | Public (rate limited) | `{ email, password }` → `200 { token, user }`. `400` bad input, `401` wrong credentials, `429` rate limit. |
 | `POST /api/matches/:id/simulate` | Admin | Adds one ball using the shared simulator lock → `201 { ball }`. `401` unauthenticated, `403` fan, `400` invalid match ID. |
@@ -126,7 +137,7 @@ If your database had old demo balls saved before player names were added, the ap
 | `GET /api/matches/:id/chat?limit=50` | Public | `{ messages }` (last 50 messages, oldest first). |
 | `POST /api/matches/:id/chat` | Logged-in (5 / 10s) | `{ text }` → `201 { message }`. `400` bad input, `401` unauthenticated, `422` blocked, `429` rate limit, `503` moderation unavailable. |
 | `POST /api/matches/:id/ask` | Logged-in (rate limited) | `{ question }` → `200 { answer }`. `400` bad input, `401` unauthenticated, `429` rate limit, `503` classifier unavailable. |
-| `WS /ws?matchId=demo&since=<seq>` | Public (origin checked) | Replays balls and saved commentary after `since`, then streams live `type: "ball"`, `type: "commentary"`, and `type: "chat"` frames. |
+| `WS /ws?matchId=demo&since=<seq>` | Public (origin checked) | Replays balls and saved commentary after `since`, then streams live `type: "ball"`, `type: "commentary"`, `type: "chat"`, and `type: "summary"` frames. |
 
 ### Over numbering & prediction rules
 
@@ -192,8 +203,10 @@ Run against `wss://krikbuzz-live-hcnu.onrender.com/ws` with `node server/load-te
 - Tokens are stored in `localStorage` in the browser (convenient for this demo; `HttpOnly` cookies would be stronger against XSS).
 - JWTs are stateless until expiry (`12h` in production), so demoting or deleting a user in Postgres does not revoke an active token immediately.
 - Initial `GET /api/matches/demo/balls?since=0` loads full history and the Feed tab renders all loaded balls without pagination yet (slow after very long match runs).
-- Rate limits are stored in memory, so they reset on server restart and assume a single backend instance.
+- **Multi-instance Redis test scope:** When `REDIS_URL` is set, the server connects to Redis via `redis` (`server/src/cluster.ts`) for pub/sub fan-out, leader lease election/failover, and shared chat/ask rate limits. Because no local `redis-server` was installed, two-instance behaviour was tested with **two real local Express+WebSocket instances over an in-memory cluster hub (`createInMemoryClusterHub`)** — it has **not** yet been tested against a real Redis server. Auth (`express-rate-limit`) remains in memory per instance.
+- Without `REDIS_URL`, rate limits are stored in memory per instance and reset on restart.
+- Wicket push notifications require `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` to be configured on the server; without them, `/api/push/public-key` returns `enabled: false` and subscribe returns `503`.
 - The `seed` script upserts with `role = 'admin'`, so it would promote a pre-existing fan account if that email matched `ADMIN_EMAIL`.
-- The backend runs on a single instance and depends on an always-on Render plan to keep the simulator loop running without sleeping.
+- The production Render service currently runs on a single instance and depends on an always-on plan to keep the simulator loop running without sleeping.
 - `pg` logs a harmless future-version warning about `sslmode=require` aliasing `verify-full` with Neon's default URL.
 - Extras from `PROMPT.md` step 7 (`/pulse` health page, "Drop my network" button, AI prediction rival) are not implemented.

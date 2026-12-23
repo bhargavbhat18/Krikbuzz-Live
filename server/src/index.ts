@@ -4,6 +4,7 @@ import type { SignOptions } from 'jsonwebtoken';
 import pg from 'pg';
 import { createApp, MATCH, parseTrustProxy } from './app.ts';
 import { validateDatabaseUrl, validateJwtSecret } from './auth.ts';
+import { createRedisCluster, type ClusterAdapter } from './cluster.ts';
 
 let databaseUrl: string;
 let jwtSecret: string;
@@ -21,15 +22,40 @@ const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
 const db = new pg.Pool({ connectionString: databaseUrl });
 await db.query(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
 
-const { server, reconcileMatch, startSimulator } = createApp({
-  db,
-  jwtSecret,
-  jwtExpiresIn,
-  corsOrigin,
-  trustProxy,
-});
+const redisUrl = process.env.REDIS_URL?.trim();
+let cluster: ClusterAdapter | undefined;
+if (redisUrl) {
+  cluster = await createRedisCluster(redisUrl);
+  console.log('Redis cluster pub/sub enabled');
+}
+
+const { server, wss, reconcileMatch, startSimulator, stopSimulator, stopCluster, clusterReady } =
+  createApp({
+    db,
+    jwtSecret,
+    jwtExpiresIn,
+    corsOrigin,
+    trustProxy,
+    cluster,
+  });
+await clusterReady;
 await reconcileMatch(MATCH);
 startSimulator();
 
 const port = Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 4000;
 server.listen(port, () => console.log(`Server running on port ${port}`));
+
+let shuttingDown = false;
+const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopSimulator();
+  stopCluster();
+  await new Promise<void>((r) => server.close(() => r()));
+  wss.close();
+  await cluster?.close();
+  await db.end();
+  process.exit(0);
+};
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());
