@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sharedAiBudget, type AiBudget } from './aiBudget.ts';
 import { logAiFailure, readAiErrorCode } from './aiLog.ts';
 import { computeScorecard, TEAMS, type Ball } from './cricket.ts';
 import { computeOverRuns } from './predictions.ts';
@@ -301,9 +302,11 @@ export function createInningsSummaryGenerator(options: {
   geminiModel?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  budget?: AiBudget;
 }): SummaryGeneratorFn {
   const timeoutMs = options.timeoutMs ?? SUMMARY_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
+  const budget = options.budget ?? sharedAiBudget;
 
   const pickProvider = (): 'groq' | 'gemini' | null => {
     const requested = options.provider?.trim().toLowerCase();
@@ -318,7 +321,7 @@ export function createInningsSummaryGenerator(options: {
     const fallback = () => ({ ...templateInningsSummary(facts), source: 'template' as const });
 
     const provider = pickProvider();
-    if (!provider) {
+    if (!provider || !budget.canUseLowPriority(provider)) {
       return fallback();
     }
 
@@ -351,6 +354,7 @@ export function createInningsSummaryGenerator(options: {
           }),
           signal: controller.signal,
         });
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('summary', provider, {
@@ -381,6 +385,7 @@ export function createInningsSummaryGenerator(options: {
           }),
           signal: controller.signal,
         });
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('summary', provider, {

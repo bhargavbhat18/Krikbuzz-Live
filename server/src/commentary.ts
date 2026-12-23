@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { sharedAiBudget, type AiBudget } from './aiBudget.ts';
 import { logAiFailure, readAiErrorCode } from './aiLog.ts';
 import { TEAMS, type Ball } from './cricket.ts';
 import type { DbClientLike } from './simulator.ts';
@@ -16,7 +18,10 @@ export type CommentaryGeneratorFn = (
 ) => Promise<{ line: string; source: 'ai' | 'template' }>;
 
 export const COMMENTARY_TIMEOUT_MS = 2_000;
-export const DEFAULT_COMMENTARY_AI_RPM = 12;
+export const DEFAULT_COMMENTARY_AI_RPM = 2;
+export const DEFAULT_COMMENTARY_AI_RPD = 30;
+export const DEFAULT_COMMENTARY_BATCH_SIZE = 6;
+export const DEFAULT_COMMENTARY_BATCH_WAIT_MS = 20_000;
 
 const ALL_PLAYERS: readonly string[] = TEAMS.flatMap((t) => [...t.players]);
 
@@ -155,15 +160,20 @@ export function createCommentaryGenerator(options: {
   groqModel?: string;
   geminiModel?: string;
   maxCallsPerMinute?: number;
+  maxCallsPerDay?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   nowFn?: () => number;
+  budget?: AiBudget;
 }): CommentaryGeneratorFn {
   const maxRpm = options.maxCallsPerMinute ?? DEFAULT_COMMENTARY_AI_RPM;
+  const maxRpd = options.maxCallsPerDay ?? DEFAULT_COMMENTARY_AI_RPD;
   const timeoutMs = options.timeoutMs ?? COMMENTARY_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
   const nowFn = options.nowFn ?? Date.now;
+  const budget = options.budget ?? sharedAiBudget;
   const callTimestamps: number[] = [];
+  const dailyTimestamps: number[] = [];
 
   const pickProvider = (): 'groq' | 'gemini' | null => {
     const requested = options.provider?.trim().toLowerCase();
@@ -175,18 +185,23 @@ export function createCommentaryGenerator(options: {
   };
 
   const canSpendBudget = (ball: Ball): boolean => {
-    if (maxRpm <= 0) return false;
+    if (maxRpm <= 0 || maxRpd <= 0) return false;
     const now = nowFn();
-    const cutoff = now - 60_000;
-    while (callTimestamps.length > 0 && callTimestamps[0] <= cutoff) {
+    const minCutoff = now - 60_000;
+    while (callTimestamps.length > 0 && callTimestamps[0] <= minCutoff) {
       callTimestamps.shift();
     }
-    if (callTimestamps.length >= maxRpm) return false;
+    const dayCutoff = now - 86_400_000;
+    while (dailyTimestamps.length > 0 && dailyTimestamps[0] <= dayCutoff) {
+      dailyTimestamps.shift();
+    }
+    if (callTimestamps.length >= maxRpm || dailyTimestamps.length >= maxRpd) return false;
     // Reserve the last 30% of free-tier commentary budget for key moments (wickets, 4s, 6s, end of over).
     if (!isKeyMoment(ball) && callTimestamps.length >= Math.max(1, Math.floor(maxRpm * 0.7))) {
       return false;
     }
     callTimestamps.push(now);
+    dailyTimestamps.push(now);
     return true;
   };
 
@@ -194,7 +209,7 @@ export function createCommentaryGenerator(options: {
     const fallback = () => ({ line: templateCommentary(ball), source: 'template' as const });
 
     const provider = pickProvider();
-    if (!provider || !canSpendBudget(ball)) {
+    if (!provider || !budget.canUseLowPriority(provider) || !canSpendBudget(ball)) {
       return fallback();
     }
 
@@ -238,6 +253,7 @@ export function createCommentaryGenerator(options: {
           }),
           signal: controller.signal,
         });
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('commentary', provider, {
@@ -264,6 +280,7 @@ export function createCommentaryGenerator(options: {
           }),
           signal: controller.signal,
         });
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('commentary', provider, {
@@ -302,6 +319,265 @@ export function createCommentaryGenerator(options: {
       clearTimeout(timer);
     }
   };
+}
+
+export type CommentaryBatchGeneratorFn = (
+  matchId: string,
+  balls: readonly Ball[],
+) => Promise<{ seq: number; line: string; source: 'ai' | 'template' }[]>;
+
+const batchResponseSchema = z.object({
+  lines: z.array(
+    z.object({
+      seq: z.number().int(),
+      line: z.string(),
+    }),
+  ),
+});
+
+const BATCH_COMMENTARY_SYSTEM_PROMPT = [
+  'You are a crisp live cricket commentator.',
+  'Given a JSON array of deliveries ("balls"), write exactly ONE short commentary sentence (max 22 words) for EACH delivery.',
+  'Do NOT invent any numbers, stats, players, fielding details, or history not present in that ball object.',
+  'Use exact player names from each ball. Respond ONLY with valid JSON: {"lines":[{"seq":<seq>,"line":"..."}]}.',
+].join(' ');
+
+export function createBatchCommentaryGenerator(options: {
+  groqApiKey?: string;
+  geminiApiKey?: string;
+  provider?: string;
+  groqModel?: string;
+  geminiModel?: string;
+  maxCallsPerMinute?: number;
+  maxCallsPerDay?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  nowFn?: () => number;
+  budget?: AiBudget;
+}): CommentaryBatchGeneratorFn {
+  const maxRpm = options.maxCallsPerMinute ?? DEFAULT_COMMENTARY_AI_RPM;
+  const maxRpd = options.maxCallsPerDay ?? DEFAULT_COMMENTARY_AI_RPD;
+  const timeoutMs = options.timeoutMs ?? 4_000;
+  const fetchFn = options.fetchImpl ?? fetch;
+  const nowFn = options.nowFn ?? Date.now;
+  const budget = options.budget ?? sharedAiBudget;
+  const minuteHits: number[] = [];
+  const dayHits: number[] = [];
+
+  const pickProvider = (): 'groq' | 'gemini' | null => {
+    const requested = options.provider?.trim().toLowerCase();
+    if (requested === 'groq') return options.groqApiKey?.trim() ? 'groq' : null;
+    if (requested === 'gemini') return options.geminiApiKey?.trim() ? 'gemini' : null;
+    if (options.groqApiKey?.trim()) return 'groq';
+    if (options.geminiApiKey?.trim()) return 'gemini';
+    return null;
+  };
+
+  const canSpend = (): boolean => {
+    if (maxRpm <= 0 || maxRpd <= 0) return false;
+    const now = nowFn();
+    while (minuteHits.length > 0 && minuteHits[0] <= now - 60_000) minuteHits.shift();
+    while (dayHits.length > 0 && dayHits[0] <= now - 86_400_000) dayHits.shift();
+    if (minuteHits.length >= maxRpm || dayHits.length >= maxRpd) return false;
+    minuteHits.push(now);
+    dayHits.push(now);
+    return true;
+  };
+
+  return async (_matchId, balls) => {
+    const fallbackAll = () =>
+      balls.map((ball) => ({ seq: ball.seq, line: templateCommentary(ball), source: 'template' as const }));
+
+    if (balls.length === 0) return [];
+    const provider = pickProvider();
+    if (!provider || !budget.canUseLowPriority(provider) || !canSpend()) {
+      return fallbackAll();
+    }
+
+    const payload = JSON.stringify({
+      balls: balls.map((ball) => ({
+        seq: ball.seq,
+        over: `${ball.over}.${ball.ball}`,
+        battingTeam: ball.battingTeam,
+        striker: ball.striker,
+        bowler: ball.bowler,
+        runsOffBat: ball.runsOffBat,
+        extraType: ball.extraType,
+        extraRuns: ball.extraRuns,
+        wicket: ball.wicket,
+        dismissalType: ball.dismissalType,
+        playerOut: ball.playerOut,
+        score: `${ball.runs}/${ball.wickets}`,
+      })),
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = performance.now();
+    try {
+      let rawText = '';
+      if (provider === 'groq') {
+        const model = options.groqModel?.trim() || 'openai/gpt-oss-20b';
+        const isReasoningModel = model.includes('gpt-oss');
+        const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${options.groqApiKey!.trim()}`,
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.2,
+            max_completion_tokens: isReasoningModel ? 768 : 350,
+            ...(isReasoningModel ? { reasoning_effort: 'low' } : {}),
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: BATCH_COMMENTARY_SYSTEM_PROMPT },
+              { role: 'user', content: payload },
+            ],
+          }),
+          signal: controller.signal,
+        });
+        budget.observeResponse(provider, res.status, res.headers);
+        if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('commentary', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
+          return fallbackAll();
+        }
+        const data = (await res.json()) as {
+          choices?: { message?: { content?: string } }[];
+        };
+        rawText = data.choices?.[0]?.message?.content ?? '';
+      } else {
+        const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.geminiApiKey!.trim())}`;
+        const res = await fetchFn(endpoint, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: BATCH_COMMENTARY_SYSTEM_PROMPT }] },
+            contents: [{ role: 'user', parts: [{ text: payload }] }],
+            generationConfig: {
+              temperature: 0.2,
+              maxOutputTokens: 350,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: controller.signal,
+        });
+        budget.observeResponse(provider, res.status, res.headers);
+        if (!res.ok) {
+          const code = await readAiErrorCode(res);
+          logAiFailure('commentary', provider, {
+            status: res.status,
+            code,
+            elapsedMs: performance.now() - startedAt,
+          });
+          return fallbackAll();
+        }
+        const data = (await res.json()) as {
+          candidates?: { content?: { parts?: { text?: string }[] } }[];
+        };
+        rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      }
+
+      const parsed = batchResponseSchema.safeParse(JSON.parse(rawText));
+      if (!parsed.success) {
+        logAiFailure('commentary', provider, {
+          status: 200,
+          code: 'invalid_schema',
+          elapsedMs: performance.now() - startedAt,
+        });
+        return fallbackAll();
+      }
+
+      const bySeq = new Map(parsed.data.lines.map((entry) => [entry.seq, entry.line]));
+      return balls.map((ball) => {
+        const candidate = bySeq.get(ball.seq)?.replace(/^["']|["']$/g, '').trim() ?? '';
+        if (!candidate || !factCheckCommentary(candidate, ball).ok) {
+          return { seq: ball.seq, line: templateCommentary(ball), source: 'template' as const };
+        }
+        return { seq: ball.seq, line: candidate, source: 'ai' as const };
+      });
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      logAiFailure('commentary', provider, {
+        status: null,
+        code: isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error',
+        elapsedMs: performance.now() - startedAt,
+      });
+      return fallbackAll();
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+export function createCommentaryBatcher(options: {
+  batchGenerator: CommentaryBatchGeneratorFn;
+  onResult: (matchId: string, entry: { seq: number; line: string; source: 'ai' | 'template' }) => Promise<void>;
+  batchSize?: number;
+  maxWaitMs?: number;
+}) {
+  const batchSize = options.batchSize ?? DEFAULT_COMMENTARY_BATCH_SIZE;
+  const maxWaitMs = options.maxWaitMs ?? DEFAULT_COMMENTARY_BATCH_WAIT_MS;
+  const pending = new Map<string, { balls: Ball[]; timer: ReturnType<typeof setTimeout> | null }>();
+
+  const flush = async (matchId: string) => {
+    const slot = pending.get(matchId);
+    if (!slot || slot.balls.length === 0) return;
+    if (slot.timer) {
+      clearTimeout(slot.timer);
+      slot.timer = null;
+    }
+    const batch = slot.balls.splice(0, slot.balls.length);
+    let results: { seq: number; line: string; source: 'ai' | 'template' }[];
+    try {
+      results = await options.batchGenerator(matchId, batch);
+    } catch {
+      results = batch.map((ball) => ({ seq: ball.seq, line: templateCommentary(ball), source: 'template' }));
+    }
+    for (const entry of results) {
+      await options.onResult(matchId, entry);
+    }
+  };
+
+  const enqueue = (matchId: string, ball: Ball) => {
+    let slot = pending.get(matchId);
+    if (!slot) {
+      slot = { balls: [], timer: null };
+      pending.set(matchId, slot);
+    }
+    slot.balls.push(ball);
+    const isEndOfOver =
+      (ball.extraType ?? ball.extra ?? null) === null && ball.legalBalls > 0 && ball.legalBalls % 6 === 0;
+    if (slot.balls.length >= batchSize || isEndOfOver || ball.wickets >= 10) {
+      void flush(matchId);
+      return;
+    }
+    if (!slot.timer) {
+      slot.timer = setTimeout(() => {
+        void flush(matchId);
+      }, maxWaitMs);
+      slot.timer.unref?.();
+    }
+  };
+
+  const stop = () => {
+    for (const slot of pending.values()) {
+      if (slot.timer) {
+        clearTimeout(slot.timer);
+        slot.timer = null;
+      }
+    }
+    pending.clear();
+  };
+
+  return { enqueue, flush, stop };
 }
 
 export function mapCommentaryRow(row: any): CommentaryMessage {

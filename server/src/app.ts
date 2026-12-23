@@ -22,6 +22,7 @@ import {
   answerMatchQuestion,
   ASK_RATE_LIMIT_WINDOW_MS,
   askQuestionSchema,
+  classifyAskWithKeywords,
   createAskClassifier,
   DEFAULT_ASK_RATE_LIMIT_MAX,
   type AskClassifierFn,
@@ -39,8 +40,11 @@ import {
   type ModeratorFn,
 } from './chat.ts';
 import {
-  createCommentaryGenerator,
+  createBatchCommentaryGenerator,
+  createCommentaryBatcher,
+  DEFAULT_COMMENTARY_AI_RPD,
   DEFAULT_COMMENTARY_AI_RPM,
+  DEFAULT_COMMENTARY_BATCH_SIZE,
   loadCommentarySince,
   saveCommentary,
   templateCommentary,
@@ -146,17 +150,7 @@ export function createApp({
     groqModel: process.env.GROQ_MODEL,
     geminiModel: process.env.GEMINI_MODEL,
   }),
-  commentaryGenerator = createCommentaryGenerator({
-    groqApiKey: process.env.GROQ_API_KEY,
-    geminiApiKey: process.env.GEMINI_API_KEY,
-    provider: process.env.AI_PROVIDER || process.env.MODERATION_PROVIDER,
-    groqModel: process.env.GROQ_MODEL,
-    geminiModel: process.env.GEMINI_MODEL,
-    maxCallsPerMinute:
-      Number(process.env.COMMENTARY_AI_RPM) > 0
-        ? Number(process.env.COMMENTARY_AI_RPM)
-        : DEFAULT_COMMENTARY_AI_RPM,
-  }),
+  commentaryGenerator,
   summaryGenerator = createInningsSummaryGenerator({
     groqApiKey: process.env.GROQ_API_KEY,
     geminiApiKey: process.env.GEMINI_API_KEY,
@@ -301,17 +295,15 @@ export function createApp({
 
   const inFlightSummaries = new Set<string>();
 
-  const generateAndBroadcastCommentary = async (matchId: string, ball: Ball) => {
-    let result: { line: string; source: 'ai' | 'template' };
-    try {
-      result = await commentaryGenerator(matchId, ball);
-    } catch {
-      result = { line: templateCommentary(ball), source: 'template' };
-    }
+  const publishCommentary = async (
+    matchId: string,
+    seq: number,
+    result: { line: string; source: 'ai' | 'template' },
+  ) => {
     const msg: CommentaryMessage = {
       type: 'commentary',
       matchId,
-      seq: ball.seq,
+      seq,
       line: result.line,
       source: result.source,
     };
@@ -322,6 +314,45 @@ export function createApp({
     }
     broadcastCommentary(matchId, msg);
   };
+
+  const generateAndBroadcastCommentary = async (matchId: string, ball: Ball) => {
+    if (!commentaryGenerator) return;
+    let result: { line: string; source: 'ai' | 'template' };
+    try {
+      result = await commentaryGenerator(matchId, ball);
+    } catch {
+      result = { line: templateCommentary(ball), source: 'template' };
+    }
+    await publishCommentary(matchId, ball.seq, result);
+  };
+
+  // Default production path batches commentary per over to protect Ask & chat moderation quota.
+  const commentaryBatcher = commentaryGenerator
+    ? null
+    : createCommentaryBatcher({
+        batchSize:
+          Number(process.env.COMMENTARY_AI_BATCH_SIZE) > 0
+            ? Number(process.env.COMMENTARY_AI_BATCH_SIZE)
+            : DEFAULT_COMMENTARY_BATCH_SIZE,
+        batchGenerator: createBatchCommentaryGenerator({
+          groqApiKey: process.env.GROQ_API_KEY,
+          geminiApiKey: process.env.GEMINI_API_KEY,
+          provider: process.env.AI_PROVIDER || process.env.MODERATION_PROVIDER,
+          groqModel: process.env.GROQ_MODEL,
+          geminiModel: process.env.GEMINI_MODEL,
+          maxCallsPerMinute:
+            Number(process.env.COMMENTARY_AI_RPM) > 0
+              ? Number(process.env.COMMENTARY_AI_RPM)
+              : DEFAULT_COMMENTARY_AI_RPM,
+          maxCallsPerDay:
+            Number(process.env.COMMENTARY_AI_RPD) > 0
+              ? Number(process.env.COMMENTARY_AI_RPD)
+              : DEFAULT_COMMENTARY_AI_RPD,
+        }),
+        onResult: async (matchId, entry) => {
+          await publishCommentary(matchId, entry.seq, { line: entry.line, source: entry.source });
+        },
+      });
 
   const generateAndBroadcastSummary = async (
     matchId: string,
@@ -377,7 +408,11 @@ export function createApp({
     db,
     (matchId, ball) => {
       broadcast(matchId, ball);
-      void generateAndBroadcastCommentary(matchId, ball);
+      if (commentaryBatcher) {
+        commentaryBatcher.enqueue(matchId, ball);
+      } else {
+        void generateAndBroadcastCommentary(matchId, ball);
+      }
       if (isOver(ball)) {
         void generateAndBroadcastSummary(matchId, ball.cycle, ball.innings === 2 ? 2 : 1);
       }
@@ -809,7 +844,11 @@ export function createApp({
       return;
     }
     const classified = await askClassifier(parsedBody.data.question);
-    if (classified.status === 'unavailable') {
+    const intent =
+      classified.status === 'ok'
+        ? classified.intent
+        : classifyAskWithKeywords(parsedBody.data.question);
+    if (!intent) {
       res.status(503).json({
         error: 'Question service is temporarily unavailable. Please try again shortly.',
       });
@@ -817,7 +856,7 @@ export function createApp({
     }
     try {
       const { balls } = await loadLatestCycleBalls(db, parsedId.data);
-      const answer = answerMatchQuestion(classified.intent, balls, parsedId.data);
+      const answer = answerMatchQuestion(intent, balls, parsedId.data);
       res.json({ answer });
     } catch {
       res.status(500).json({ error: 'Could not answer question' });
@@ -1019,6 +1058,7 @@ export function createApp({
     if (cluster && wasLeader) {
       void cluster.releaseLease(MATCH, instanceId).catch(() => undefined);
     }
+    commentaryBatcher?.stop();
   };
 
   const stopCluster = () => {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sharedAiBudget, type AiBudget } from './aiBudget.ts';
 import { logAiFailure, readAiErrorCode } from './aiLog.ts';
 import type { DbClientLike } from './simulator.ts';
 
@@ -153,9 +154,11 @@ export function createAiModerator(options: {
   geminiModel?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  budget?: AiBudget;
 }): ModeratorFn {
   const timeoutMs = options.timeoutMs ?? MODERATION_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
+  const budget = options.budget ?? sharedAiBudget;
 
   const pickProvider = (): 'groq' | 'gemini' | null => {
     const requested = options.provider?.trim().toLowerCase();
@@ -175,6 +178,10 @@ export function createAiModerator(options: {
     const provider = pickProvider();
     if (!provider) {
       return { status: 'unavailable', reason: 'No moderation provider configured' };
+    }
+    if (!budget.canUseHighPriority(provider)) {
+      logAiFailure('chat', provider, { status: 429, code: 'cooldown_active', elapsedMs: 0 });
+      return { status: 'unavailable', reason: 'Moderation provider cooling down after rate limit' };
     }
 
     const controller = new AbortController();
@@ -206,6 +213,7 @@ export function createAiModerator(options: {
           }),
           signal: controller.signal,
         });
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('chat', provider, {
@@ -236,6 +244,7 @@ export function createAiModerator(options: {
           }),
           signal: controller.signal,
         });
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('chat', provider, {
