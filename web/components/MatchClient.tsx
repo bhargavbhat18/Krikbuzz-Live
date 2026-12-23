@@ -15,6 +15,7 @@ import {
 } from '@/lib/liveFeed';
 import { fetchLeaderboard, fetchPredictions } from '@/lib/predictions';
 import { fetchSummaries, mergeSummaries } from '@/lib/summaries';
+import { LatestLineSpeaker, speakText, stopSpeaking } from '@/lib/voice';
 import type {
   Ball,
   ChatMessage,
@@ -147,6 +148,28 @@ export function MatchClient() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [commentaryBySeq, setCommentaryBySeq] = useState<Record<number, CommentaryMessage>>({});
   const [summaries, setSummaries] = useState<SummaryMessage[]>([]);
+  const [muted, setMuted] = useState(false);
+  const [readCommentaryAloud, setReadCommentaryAloud] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const maxCommentarySeqRef = useRef(0);
+  const latestBallSeqRef = useRef(0);
+  const speakerRef = useRef<LatestLineSpeaker | null>(null);
+
+  if (!speakerRef.current) {
+    speakerRef.current = new LatestLineSpeaker({
+      speak: (line) =>
+        speakText(line, {
+          lang: 'en-IN',
+          onStart: () => setSpeaking(true),
+          onEnd: () => setSpeaking(false),
+          onError: () => setSpeaking(false),
+        }),
+      stop: () => {
+        stopSpeaking();
+        setSpeaking(false);
+      },
+    });
+  }
 
   const loadSummaries = useCallback(async () => {
     try {
@@ -173,6 +196,10 @@ export function MatchClient() {
     try {
       const items = await fetchCommentary(matchId, 0);
       if (items.length === 0) return;
+      const maxSeq = Math.max(...items.map((i) => i.seq));
+      if (maxSeq > maxCommentarySeqRef.current) maxCommentarySeqRef.current = maxSeq;
+      // Advance baseline without speaking backlog lines after load or reconnect.
+      speakerRef.current?.syncBaselineSeq(maxSeq);
       setCommentaryBySeq((prev) => {
         const next = { ...prev };
         for (const item of items) {
@@ -286,6 +313,9 @@ export function MatchClient() {
       wsUrl,
       matchId,
       onState: (next) => {
+        if (next.lastSeq > latestBallSeqRef.current) {
+          latestBallSeqRef.current = next.lastSeq;
+        }
         setSnapshot((prev) => {
           if (
             next.missedBallsCount !== prev.missedBallsCount &&
@@ -304,12 +334,22 @@ export function MatchClient() {
         setChatMessages((prev) => mergeChatMessages(prev, [message]));
       },
       onCommentary: (commentary) => {
+        if (commentary.seq > maxCommentarySeqRef.current) {
+          maxCommentarySeqRef.current = commentary.seq;
+        }
         setCommentaryBySeq((prev) => ({ ...prev, [commentary.seq]: commentary }));
+        // Never speak older backlog/replayed commentary lines; speak only the newest ball.
+        if (commentary.seq >= latestBallSeqRef.current) {
+          speakerRef.current?.handleLiveCommentary(commentary);
+        }
       },
       onSummary: (summary) => {
         setSummaries((prev) => mergeSummaries(prev, [summary]));
       },
-      onSocketOpen: () => {
+      onSocketOpen: (isReconnect) => {
+        if (isReconnect && latestBallSeqRef.current > 0) {
+          speakerRef.current?.syncBaselineSeq(latestBallSeqRef.current);
+        }
         // Reload last 50 messages, saved commentary, and innings summaries on open/reconnect.
         void loadChat();
         void loadCommentary();
@@ -807,7 +847,29 @@ export function MatchClient() {
               aria-labelledby="tab-ask"
               hidden={activeTab !== 'ask'}
             >
-              <AskPanel matchId={matchId} token={authToken} />
+              <AskPanel
+                matchId={matchId}
+                token={authToken}
+                isActive={activeTab === 'ask'}
+                muted={muted}
+                onToggleMute={() => {
+                  setMuted((prev) => {
+                    const next = !prev;
+                    speakerRef.current?.setMuted(next);
+                    return next;
+                  });
+                }}
+                readCommentaryAloud={readCommentaryAloud}
+                onToggleReadCommentary={() => {
+                  setReadCommentaryAloud((prev) => {
+                    const next = !prev;
+                    speakerRef.current?.setEnabled(next, maxCommentarySeqRef.current);
+                    return next;
+                  });
+                }}
+                speaking={speaking}
+                onSpeakingChange={setSpeaking}
+              />
             </div>
           </div>
         </>
