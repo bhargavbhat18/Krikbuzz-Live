@@ -1,54 +1,199 @@
-# Krikbuzz Live (starter)
+# Krikbuzz Live
 
-Needs Node 20+ and PostgreSQL (create a database named krikbuzz).
+A live T20 cricket scoreboard, prediction game, fan chat, and match Q&A app built with **Express + TypeScript + PostgreSQL (Neon)**, **WebSockets**, **Groq/Gemini AI**, and **Next.js + Tailwind CSS**.
 
-    cd server
-    cp .env.example .env   # set DATABASE_URL, JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD
-    npm install
-    npm run seed           # create/update the admin user
-    npm test
-    npm start
-    node load-test.mjs     # in a second terminal
+## Live links
 
-Done: health, matches, balls replay, WebSocket, looping simulator, 50-client check (order, latency, reconnect), auth & roles (signup/login with bcrypt + JWT, rate limiting, admin-only simulate), fictional teams with player stats, scorecard API (`GET /api/matches/:id/scorecard`), predictions & live leaderboard, and Next.js mobile UI.
-Not done: chat, AI, `/pulse` extras. See PROMPT.md.
+- **Web app:** https://web-blush-gamma-77.vercel.app
+- **API:** https://krikbuzz-live-hcnu.onrender.com
+- **Health check:** https://krikbuzz-live-hcnu.onrender.com/api/health
+- **WebSocket:** `wss://krikbuzz-live-hcnu.onrender.com/ws`
 
-## Predictions & Over Numbering
+## Features
 
-- **Over numbering is 0-indexed** to match the ball feed: `over: 0` is the 1st over (`0.1`–`0.6`), `over: 1` is the 2nd over (`1.1`–`1.6`), and `over: 19` is the 20th/final over (`19.1`–`19.6`).
-- Only the single **next open over** can be predicted via `POST /api/matches/:id/predictions` `{ innings, over, bucket }`.
-- Buckets are `"0-5"`, `"6-10"`, and `"11+"`.
-- An over locks as soon as its first delivery is bowled, including a wide or no-ball.
-- The server determines `cycle` and checks locking inside the same match lock and Postgres advisory transaction lock (`pg_advisory_xact_lock`) as `simulateBall`, so a prediction cannot slip in while the first ball is being saved.
-- Uniqueness per `(user_id, match_id, cycle, innings, over_num)` is enforced by a DB `UNIQUE` constraint. Duplicates and locked/non-next overs return `409`.
-- Scoring runs atomically (`WHERE status = 'pending'`) so points can never be awarded twice, even after restarts: **10 pts** exact bucket, **3 pts** neighbouring bucket, **0 pts** otherwise, counting all runs in the over including extras.
-- If an innings ends mid-over, that partial over is scored with runs made so far. Any unstarted higher overs in that innings are marked `void` (`0 pts`).
-- `GET /api/matches/:id/leaderboard` returns `{ rank, name, points }` with tie-aware ranks and **never exposes emails**.
+- **Live T20 simulator:** Two fictional teams of 11 players each (**Mumbai Comets** vs **Bengaluru Pulse**), with 6 designated bowlers per team. Tracks striker, non-striker, bowler, runs off the bat, extras, dismissals, strike rotation, end-of-over swaps, wicket replacements, no consecutive overs, and a 4-over limit per bowler. Loops continuously across match cycles with a single increasing `seq` counter and resumes from the database after restarts.
+- **Real-time updates:** Balls, commentary, and chat messages stream over one WebSocket (`/ws`). Ball messages are broadcast first so AI calls never delay live scores.
+- **Auth & roles:** Signup and login with `bcrypt` password hashing, `HS256` JWTs with expiry, Zod validation, and IP rate limiting. New users are always created as `fan` (client-supplied roles are ignored). The `admin` account is created via a seed script.
+- **Admin simulate endpoint:** `POST /api/matches/:id/simulate` uses the exact same locked code path as the background simulator so concurrent calls never produce duplicate `seq` numbers.
+- **Scorecard:** `GET /api/matches/:id/scorecard` computes batting, bowling, extras, total, overs, run rate, and target for the current match cycle using one pure function (`computeScorecard`).
+- **Predictions & leaderboard:** Logged-in fans predict runs for the single next open over (`"0-5"`, `"6-10"`, `"11+"`). Predictions lock on the first delivery of that over (including wides and no-balls). Scoring is atomic (`10` exact, `3` neighbouring, `0` otherwise), including extras. The leaderboard returns rank, name, and points (no emails).
+- **Fan chat with moderation:** Logged-in fans send 1–300 character messages (max 5 per 10 seconds per user). Messages pass a local English/Hindi/Kannada/romanised blocklist, then AI moderation with a 2-second timeout. Blocked messages return `422`. If moderation fails or times out, nothing is posted and the API returns `503`. The UI renders messages as plain text.
+- **Non-blocking AI commentary:** One line per ball generated after broadcasting the ball, fact-checked against that ball's data, saved in Postgres, and sent as `type: "commentary"`. Uses a per-minute budget (`COMMENTARY_AI_RPM`) that reserves room for wickets, boundaries, and end-of-over balls; everything else or any failed/rejected line falls back to a template sentence.
+- **Ask the match:** `POST /api/matches/:id/ask` answers factual questions about the current match cycle using stored balls only. The AI only picks a query type and optional player/innings; code calculates every number.
+- **Mobile-first UI (`web/`):** Built for 360px phones first, with semantic HTML, keyboard-accessible tabs (`Feed`, `Scorecard`, `Predict`, `Chat`, `Ask`), visible focus outlines, loading/empty/error states with Retry, and a polite screen-reader announcement for wickets and boundaries only.
 
-## Match Simulation Rules & Simplifications
+## Architecture
 
-Teams: **Mumbai Comets** vs **Bengaluru Pulse** (11 fictional players each, 6 designated bowlers per team).
+```mermaid
+flowchart LR
+  User["Browser / Phone (360px+)"]
+  Web["Next.js App (Vercel)"]
+  Api["Express + ws Server (Render, 1 instance)"]
+  Sim["Looping Simulator"]
+  Db["PostgreSQL (Neon)"]
+  Ai["Groq or Gemini API"]
 
-What is modeled:
-- Every ball records `battingTeam`, `bowlingTeam`, `striker`, `nonStriker`, `bowler`, `runsOffBat`, `extraRuns`, `extraType` (`wide` | `noball` | `null`), `dismissalType` (`bowled` | `caught` | `lbw` | `null`), and `playerOut` (alongside all original fields: `type`, `seq`, `cycle`, `innings`, `legalBalls`, `runs`, `wickets`, `target`, `extra`, `wicket`, `over`, `ball`, `runRate`).
-- Strike swaps on odd running runs (e.g., 1 or 3 off the bat) and at the end of every completed over.
-- On a wicket, the next batter in the lineup replaces the dismissed batter (at the striker's end; if it happens on the last ball of an over, the end-of-over swap puts the existing non-striker on strike for the new over).
-- Bowlers cannot bowl two consecutive overs and are capped at 4 overs (24 legal balls) per innings.
-- Wides and no-balls add extra runs and are charged to the bowler, but do **not** count as legal balls. Wides do not count as balls faced by the batter; no-balls do.
-- `GET /api/matches/:id/scorecard` computes batting, bowling, extras, total, overs, run rate, and target for the current match cycle using a single pure function (`computeScorecard`).
-- On server restart, the simulator resumes from the latest cycle's stored balls while `seq` keeps increasing across innings and match loops.
+  User --> Web
+  Web -- "HTTPS REST (/api/...)" --> Api
+  Web -- "WSS (/ws?matchId=demo&since=seq)" --> Api
+  Sim -- "withMatchLock" --> Db
+  Api -- "Queries & transactions" --> Db
+  Api -- "Moderation, commentary, Ask intent" --> Ai
+  Api -- "Fan-out balls, commentary, chat" --> Web
+```
 
-Simplifications:
-- No free hits after no-balls.
-- No run-outs, stumpings, or hit-wickets (only `bowled`, `caught`, and `lbw`, always dismissing the striker).
-- No batters crossing before a catch.
-- No byes or leg-byes (only `wide` and `noball` extras).
-- Standard simulated wides and no-balls add 1 extra run with 0 runs off the bat (though `apply` and `computeScorecard` handle extra runs and runs off the bat on no-balls if supplied).
-- No fielder attribution on catches.
-- No maidens tracked on bowling figures.
+## Local setup
 
-## Clearing old demo balls
+Needs **Node.js 20+** (22 recommended) and a **PostgreSQL** database (e.g. Neon or local Postgres).
 
-If your PostgreSQL database already contains legacy balls saved before player names were added, the server will still load and compute scorecards without crashing. To start cleanly with full player names and stats, clear the demo match once:
+```bash
+# 1. Backend
+cd server
+cp .env.example .env      # fill in DATABASE_URL, JWT_SECRET (32+ chars), ADMIN_*, GROQ_API_KEY
+npm install
+npm run seed              # creates tables and seeds/updates the admin account
+npm start                 # runs on http://localhost:4000
 
-    DELETE FROM balls WHERE match_id = 'demo';
+# 2. Frontend (in a second terminal)
+cd web
+cp .env.example .env.local
+npm install
+npm run dev               # runs on http://localhost:3000
+```
+
+Useful commands:
+
+```bash
+npm --prefix server run typecheck
+npm --prefix server test
+npm --prefix web run typecheck
+npm --prefix web test
+npm --prefix web run build
+node server/load-test.mjs wss://krikbuzz-live-hcnu.onrender.com/ws 50
+```
+
+## Environment variables (names only)
+
+**Backend (`server/.env` and Render):**
+- `DATABASE_URL` (required, `postgres://` or `postgresql://`)
+- `JWT_SECRET` (required, 32+ characters)
+- `JWT_EXPIRES_IN` (default `1h`; set to `12h` in production)
+- `PORT` (default `4000`)
+- `CORS_ORIGIN` (exact frontend origin(s), comma-separated, no trailing slash)
+- `TRUST_PROXY` (`0` locally; `1` on Render/Railway/Fly.io so each user has their own rate limit)
+- `NODE_VERSION` (`22` on Render)
+- `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (used by `npm run seed`)
+- `MODERATION_PROVIDER`, `AI_PROVIDER` (`groq` or `gemini`; auto-detected if omitted)
+- `GROQ_API_KEY`, `GROQ_MODEL` (default `openai/gpt-oss-20b`)
+- `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-2.0-flash`)
+- `COMMENTARY_AI_RPM` (default `12`)
+- `ASK_RATE_LIMIT_MAX` (default `10` per minute per user)
+
+**Frontend (`web/.env.local` and Vercel):**
+- `NEXT_PUBLIC_API_URL` (`https://krikbuzz-live-hcnu.onrender.com`)
+- `NEXT_PUBLIC_WS_URL` (`wss://krikbuzz-live-hcnu.onrender.com/ws`)
+- `NEXT_PUBLIC_MATCH_ID` (`demo`)
+
+## Database tables
+
+Defined in `server/src/schema.sql`:
+
+| Table | Purpose & key columns |
+| :--- | :--- |
+| `balls` | `match_id`, `seq` (PK `(match_id, seq)`), `data` (`JSONB` with team/player/run/extra/wicket fields). Indexed by `(match_id, cycle, seq)`. |
+| `users` | `id`, `name`, `email` (unique, enforced lowercase), `password_hash`, `role` (`'fan'` or `'admin'`, default `'fan'`). |
+| `predictions` | `id`, `user_id` FK, `match_id`, `cycle`, `innings` (`1`/`2`), `over_num` (`0..19`), `bucket` (`'0-5'`/`'6-10'`/`'11+'`), `status` (`'pending'`/`'scored'`/`'void'`), `actual_runs`, `points`, `created_at`, `scored_at`. Unique `(user_id, match_id, cycle, innings, over_num)`. |
+| `chat_messages` | `id`, `match_id`, `user_id` FK, `user_name`, `text` (`1..300` chars), `created_at`. Indexed by `(match_id, id DESC)`. |
+| `commentary` | `match_id`, `seq` (PK `(match_id, seq)`), `line`, `source` (`'ai'`/`'template'`), `created_at`. |
+
+If your database had old demo balls saved before player names were added, the app still runs without crashing. To start fresh with player names on every ball, run `DELETE FROM balls WHERE match_id = 'demo';` once in Postgres.
+
+## API contract
+
+| Method & Path | Auth | Behavior |
+| :--- | :--- | :--- |
+| `GET /api/health` | Public | `{ "status": "ok" }` |
+| `GET /api/matches` | Public | `{ "matches": [{ "id": "demo", "name": "Demo T20", "status": "live" }] }` |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` strictly after `since`, ordered by `seq`. |
+| `GET /api/matches/:id/scorecard` | Public | Full scorecard for the current match cycle (`batting`, `bowling`, `extras`, `total`, `wickets`, `overs`, `runRate`, `target`, `innings[]`). |
+| `GET /api/matches/:id/commentary?since=<seq>` | Public | `{ "commentary": [...] }` saved commentary lines after `since`. |
+| `POST /api/auth/signup` | Public (rate limited) | `{ email, password, name }` → `201 { token, user }` (always `role: "fan"`). `400` bad input, `409` duplicate email, `429` rate limit. |
+| `POST /api/auth/login` | Public (rate limited) | `{ email, password }` → `200 { token, user }`. `400` bad input, `401` wrong credentials, `429` rate limit. |
+| `POST /api/matches/:id/simulate` | Admin | Adds one ball using the shared simulator lock → `201 { ball }`. `401` unauthenticated, `403` fan, `400` invalid match ID. |
+| `GET /api/matches/:id/predictions` | Optional Bearer | `{ openOver, myPredictions }` (`myPredictions` is populated when logged in). |
+| `POST /api/matches/:id/predictions` | Logged-in | `{ innings, over, bucket }` → `201 { prediction }`. `400` bad input, `401` unauthenticated, `409` duplicate, locked, or non-next over. |
+| `GET /api/matches/:id/leaderboard` | Public | `{ matchId, leaderboard: [{ rank, name, points }] }` (tie-aware ranks, no emails). |
+| `GET /api/matches/:id/chat?limit=50` | Public | `{ messages }` (last 50 messages, oldest first). |
+| `POST /api/matches/:id/chat` | Logged-in (5 / 10s) | `{ text }` → `201 { message }`. `400` bad input, `401` unauthenticated, `422` blocked, `429` rate limit, `503` moderation unavailable. |
+| `POST /api/matches/:id/ask` | Logged-in (rate limited) | `{ question }` → `200 { answer }`. `400` bad input, `401` unauthenticated, `429` rate limit, `503` classifier unavailable. |
+| `WS /ws?matchId=demo&since=<seq>` | Public (origin checked) | Replays balls and saved commentary after `since`, then streams live `type: "ball"`, `type: "commentary"`, and `type: "chat"` frames. |
+
+### Over numbering & prediction rules
+
+- `over` is **0-indexed**: `over: 0` is the 1st over (`0.1`–`0.6`), and `over: 19` is the 20th over (`19.1`–`19.6`).
+- Only the single next open over can be predicted. An over locks as soon as its first delivery is bowled (including a wide or no-ball).
+- Both `simulateBall` and `POST /api/matches/:id/predictions` acquire the same per-match lock and Postgres `pg_advisory_xact_lock`, so a prediction cannot slip in while the first ball is being saved.
+- If an innings ends mid-over, that partial over is scored with the runs made so far. Any higher unstarted overs in that innings are marked `void` (`0 pts`).
+- Scoring runs with `WHERE status = 'pending'`, and startup runs an idempotent catch-up sweep, so points are never awarded twice.
+
+### Cricket rules & simplifications
+
+Modeled: 11 players and 6 bowlers per team, strike swap on odd running runs and at the end of an over, new batter replaces dismissed striker (with end-of-over swap on ball 6), no consecutive overs per bowler, max 4 overs per bowler, wides and no-balls excluded from legal balls (wides also excluded from batter balls faced; both charged to extras and the bowler).
+
+Simplifications: no free hits after no-balls, no run-outs/stumpings/hit-wickets (only `bowled`, `caught`, `lbw`), no crossing before a catch, no byes/leg-byes, no fielder attribution on catches, and no maidens.
+
+## How reconnect works
+
+1. On load, the frontend calls `GET /api/matches/demo/balls?since=0` first and records `lastSeq`.
+2. It then opens `/ws?matchId=demo&since=<lastSeq>`. On the server, the socket is registered **before** reading history, buffering any live balls that arrive mid-query so no ball falls in the gap.
+3. On disconnect, the client switches to `Reconnecting` (or `Offline` if the browser reports offline) and retries with exponential backoff plus random jitter (`1s, 2s, 4s...` capped at `30s`, plus up to `1s` random delay), sending the latest `lastSeq`.
+4. Incoming balls are deduplicated by `seq` (`mergeBalls`). After reconnecting, the UI shows how many missed balls arrived.
+5. On every open and reconnect, the client also reloads saved commentary and the last 50 chat messages, and refreshes scorecard, predictions, and leaderboard as new balls arrive.
+
+## How AI is stopped from inventing numbers (and its limits)
+
+- **Commentary:** The prompt gives the model only that single ball's JSON facts. Before saving or broadcasting, `factCheckCommentary()` verifies that every number in the output matches a fact from that ball, no uninvolved player name appears, wicket claims match `ball.wicket`, and four/six claims match `runsOffBat`. Any failure, timeout (2s), rate limit, or API error falls back to `templateCommentary()`.
+- **Ask the match:** The LLM never writes SQL, never calculates numbers, and never writes the final answer text. It only returns JSON matching a strict Zod schema of 11 query types (`score`, `run_rate`, `top_scorer`, `best_bowler`, `player_stats`, `extras`, `wickets`, `boundaries`, `last_over`, `target`, `required_rate`) or `unsupported`, plus optional `player` and `innings`. User input is wrapped as JSON data so prompt instructions are ignored. Pure code (`answerMatchQuestion` + `computeScorecard`) computes all numbers and fills a template, explicitly stating match cycle and innings, handling ties, and refusing unknown players, predictions, and opinions.
+- **Chat moderation:** Runs a local blocklist first (English, Hindi, Kannada, and romanised abuse), then calls the AI model with the message wrapped as JSON data and a 2-second timeout. If the model fails or times out, it fails closed (`503`).
+- **Limits:**
+  - The commentary fact-checker cannot verify every creative wording nuance (for example, saying "hits down the ground" vs "through the covers").
+  - The intent classifier can occasionally misclassify an ambiguous question or return `unsupported` on unusual phrasing.
+  - Free-tier Groq rate limits can still cause brief bursts of `429` fallbacks to template commentary (which are logged safely as HTTP status, error code, and elapsed time — never keys or user text).
+  - The local blocklist only covers clear unambiguous terms; subtle slang or new spellings rely on the AI model.
+
+## Live load test results
+
+Run against `wss://krikbuzz-live-hcnu.onrender.com/ws` with `node server/load-test.mjs wss://krikbuzz-live-hcnu.onrender.com/ws 50`:
+
+- **Clients:** `50/50` connected strictly after `seq=3414` (history excluded).
+- **New live balls observed:** `13` (`3415..3427`).
+- **First-to-last client fan-out spread (all 50 clients, 5 balls):** median `19.94 ms`, p95/max **`120.11 ms`**.
+- **During reconnect window (40 continuous clients, 8 balls):** median `17.76 ms`, max `21.72 ms`.
+- **Reconnect check:** `10` clients disconnected for `10s` at `seq=3419`, reconnected in `473.5 ms`, recovered `8` missed balls each.
+- **Integrity across all 50 clients:** **`0` missed, `0` repeated, `0` out of order**.
+- **HTTP probe reference:** `/api/health` `minRTT = 81.8 ms`, HTTP `Date` clock offset `-888 ms` (`±500 ms` resolution).
+- **What was not measured:** **Server-to-client delay from ball creation was not measured** because ball messages do not include a server creation timestamp (and the message contract was kept unchanged). All 50 clients ran from one laptop on one network path.
+
+## What breaks first at 100,000 fans (and how to fix it)
+
+1. **Single-node WebSocket memory & fan-out loop (breaks first):** One Node process holding 100,000 open TLS sockets exhausts RAM, file descriptors, and event-loop CPU while looping `for (const c of clients.values())` on every ball and chat message.
+   - *Fix:* Run horizontally scaled WebSocket gateway nodes behind a load balancer, connected via **Redis Pub/Sub** (or Kafka/NATS) so the simulator publishes once and each gateway fans out only to its local sockets.
+2. **Reconnect storm & `GET /api/matches/:id/balls?since=0`:** After a brief hiccup, tens of thousands of clients reconnecting at once hammer Postgres with `SELECT data FROM balls ...` (which grows across match cycles).
+   - *Fix:* Add a `?limit=` / recent-window API, cache recent balls and scorecards in **Redis / CDN**, archive completed match cycles out of the hot table, and keep jittered exponential backoff (already implemented on the client).
+3. **Database connection pool & advisory lock contention:** `pg.Pool` defaults to 10 connections per process, so concurrent predictions, chat saves, and replays saturate the pool quickly.
+   - *Fix:* Use **PgBouncer / Neon pooled connections** with read replicas for scorecard/history/leaderboard reads, and keep the single simulator writer isolated on a dedicated primary connection.
+4. **In-memory rate limiters & stateless auth:** `express-rate-limit` and the chat/ask sliding windows live in Node RAM, so they don't share state across multiple instances.
+   - *Fix:* Move rate-limit counters to **Redis**.
+5. **AI provider rate limits:** Synchronous AI moderation and Ask calls hit provider RPM limits fast at crowd scale.
+   - *Fix:* Add tiered/paid LLM capacity, stricter local pre-filtering, caching for common Ask intents, and a queue for background commentary.
+
+## Known limitations
+
+- Tokens are stored in `localStorage` in the browser (convenient for this demo; `HttpOnly` cookies would be stronger against XSS).
+- JWTs are stateless until expiry (`12h` in production), so demoting or deleting a user in Postgres does not revoke an active token immediately.
+- Initial `GET /api/matches/demo/balls?since=0` loads full history and the Feed tab renders all loaded balls without pagination yet (slow after very long match runs).
+- Rate limits are stored in memory, so they reset on server restart and assume a single backend instance.
+- The `seed` script upserts with `role = 'admin'`, so it would promote a pre-existing fan account if that email matched `ADMIN_EMAIL`.
+- The backend runs on a single instance and depends on an always-on Render plan to keep the simulator loop running without sleeping.
+- `pg` logs a harmless future-version warning about `sslmode=require` aliasing `verify-full` with Neon's default URL.
+- Extras from `PROMPT.md` step 7 (`/pulse` health page, "Drop my network" button, AI prediction rival) are not implemented.
