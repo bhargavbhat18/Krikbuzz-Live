@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { sharedAiBudget, type AiBudget } from './aiBudget.ts';
-import { logAiFailure, readAiErrorCode } from './aiLog.ts';
+import { logAiFailure, logTemplateFallback, readAiErrorCode } from './aiLog.ts';
 import { TEAMS, type Ball } from './cricket.ts';
 import type { DbClientLike } from './simulator.ts';
 
@@ -17,9 +17,10 @@ export type CommentaryGeneratorFn = (
   ball: Ball,
 ) => Promise<{ line: string; source: 'ai' | 'template' }>;
 
-export const COMMENTARY_TIMEOUT_MS = 2_000;
-export const DEFAULT_COMMENTARY_AI_RPM = 2;
-export const DEFAULT_COMMENTARY_AI_RPD = 30;
+export const COMMENTARY_TIMEOUT_MS = 3_500;
+export const DEFAULT_COMMENTARY_AI_RPM = 60;
+// 0 = no artificial daily cap; Groq's x-ratelimit-* headers + adaptive reserve enforce the active plan.
+export const DEFAULT_COMMENTARY_AI_RPD = 0;
 export const DEFAULT_COMMENTARY_BATCH_SIZE = 6;
 export const DEFAULT_COMMENTARY_BATCH_WAIT_MS = 20_000;
 
@@ -184,8 +185,8 @@ export function createCommentaryGenerator(options: {
     return null;
   };
 
-  const canSpendBudget = (ball: Ball): boolean => {
-    if (maxRpm <= 0 || maxRpd <= 0) return false;
+  const canSpendBudget = (ball: Ball): { ok: true } | { ok: false; reason: string } => {
+    if (maxRpm <= 0) return { ok: false, reason: 'rpm_disabled' };
     const now = nowFn();
     const minCutoff = now - 60_000;
     while (callTimestamps.length > 0 && callTimestamps[0] <= minCutoff) {
@@ -195,22 +196,42 @@ export function createCommentaryGenerator(options: {
     while (dailyTimestamps.length > 0 && dailyTimestamps[0] <= dayCutoff) {
       dailyTimestamps.shift();
     }
-    if (callTimestamps.length >= maxRpm || dailyTimestamps.length >= maxRpd) return false;
-    // Reserve the last 30% of free-tier commentary budget for key moments (wickets, 4s, 6s, end of over).
-    if (!isKeyMoment(ball) && callTimestamps.length >= Math.max(1, Math.floor(maxRpm * 0.7))) {
-      return false;
+    if (callTimestamps.length >= maxRpm) {
+      return { ok: false, reason: 'rpm_limit_reached' };
+    }
+    if (maxRpd > 0 && dailyTimestamps.length >= maxRpd) {
+      return { ok: false, reason: 'rpd_limit_reached' };
+    }
+    // Only reserve the last 30% of RPM for key moments when RPM is explicitly constrained (<= 20).
+    if (
+      maxRpm <= 20 &&
+      !isKeyMoment(ball) &&
+      callTimestamps.length >= Math.max(1, Math.floor(maxRpm * 0.7))
+    ) {
+      return { ok: false, reason: 'rpm_key_moment_reserve' };
     }
     callTimestamps.push(now);
     dailyTimestamps.push(now);
-    return true;
+    return { ok: true };
   };
 
   return async (_matchId: string, ball: Ball) => {
-    const fallback = () => ({ line: templateCommentary(ball), source: 'template' as const });
+    const fallback = (reason: string, detail?: string) => {
+      logTemplateFallback('commentary', reason, { seq: ball.seq, detail });
+      return { line: templateCommentary(ball), source: 'template' as const };
+    };
 
     const provider = pickProvider();
-    if (!provider || !budget.canUseLowPriority(provider) || !canSpendBudget(ball)) {
-      return fallback();
+    if (!provider) {
+      return fallback('no_provider_configured');
+    }
+    const lowPriority = budget.checkLowPriority(provider);
+    if (!lowPriority.allowed) {
+      return fallback(lowPriority.reason);
+    }
+    const localBudget = canSpendBudget(ball);
+    if (!localBudget.ok) {
+      return fallback(localBudget.reason);
     }
 
     const ballFacts = JSON.stringify({
@@ -261,11 +282,13 @@ export function createCommentaryGenerator(options: {
             code,
             elapsedMs: performance.now() - startedAt,
           });
-          return fallback();
+          return fallback(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
           choices?: { message?: { content?: string } }[];
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
+        budget.recordUsage(provider, data.usage);
         line = data.choices?.[0]?.message?.content?.trim() ?? '';
       } else {
         const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
@@ -288,7 +311,7 @@ export function createCommentaryGenerator(options: {
             code,
             elapsedMs: performance.now() - startedAt,
           });
-          return fallback();
+          return fallback(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
           candidates?: { content?: { parts?: { text?: string }[] } }[];
@@ -304,17 +327,18 @@ export function createCommentaryGenerator(options: {
           code: 'fact_check_failed',
           elapsedMs: performance.now() - startedAt,
         });
-        return fallback();
+        return fallback('fact_check_failed', check.reason);
       }
       return { line: cleaned, source: 'ai' as const };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
+      const code = isAbort ? 'timeout' : 'request_error';
       logAiFailure('commentary', provider, {
         status: null,
-        code: isAbort ? 'timeout' : 'request_error',
+        code,
         elapsedMs: performance.now() - startedAt,
       });
-      return fallback();
+      return fallback(code);
     } finally {
       clearTimeout(timer);
     }

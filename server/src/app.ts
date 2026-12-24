@@ -39,12 +39,11 @@ import {
   type ChatMessage,
   type ModeratorFn,
 } from './chat.ts';
+import { logTemplateFallback } from './aiLog.ts';
 import {
-  createBatchCommentaryGenerator,
-  createCommentaryBatcher,
+  createCommentaryGenerator,
   DEFAULT_COMMENTARY_AI_RPD,
   DEFAULT_COMMENTARY_AI_RPM,
-  DEFAULT_COMMENTARY_BATCH_SIZE,
   loadCommentarySince,
   saveCommentary,
   templateCommentary,
@@ -315,44 +314,52 @@ export function createApp({
     broadcastCommentary(matchId, msg);
   };
 
+  const isCustomCommentary = Boolean(commentaryGenerator);
+  const resolvedCommentaryGenerator: CommentaryGeneratorFn =
+    commentaryGenerator ??
+    createCommentaryGenerator({
+      groqApiKey: process.env.GROQ_API_KEY,
+      geminiApiKey: process.env.GEMINI_API_KEY,
+      provider: process.env.AI_PROVIDER || process.env.MODERATION_PROVIDER,
+      groqModel: process.env.GROQ_MODEL,
+      geminiModel: process.env.GEMINI_MODEL,
+      maxCallsPerMinute:
+        Number(process.env.COMMENTARY_AI_RPM) > 0
+          ? Number(process.env.COMMENTARY_AI_RPM)
+          : DEFAULT_COMMENTARY_AI_RPM,
+      maxCallsPerDay:
+        Number(process.env.COMMENTARY_AI_RPD) >= 0 && process.env.COMMENTARY_AI_RPD?.trim() !== ''
+          ? Number(process.env.COMMENTARY_AI_RPD)
+          : DEFAULT_COMMENTARY_AI_RPD,
+    });
+
+  const hasConnectedFans = (matchId: string): boolean => {
+    for (const [socket, client] of clients.entries()) {
+      if (client.match === matchId && socket.readyState === WebSocket.OPEN) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const generateAndBroadcastCommentary = async (matchId: string, ball: Ball) => {
-    if (!commentaryGenerator) return;
+    if (!isCustomCommentary && !hasConnectedFans(matchId)) {
+      logTemplateFallback('commentary', 'no_fans_connected', { seq: ball.seq });
+      await publishCommentary(matchId, ball.seq, {
+        line: templateCommentary(ball),
+        source: 'template',
+      });
+      return;
+    }
     let result: { line: string; source: 'ai' | 'template' };
     try {
-      result = await commentaryGenerator(matchId, ball);
+      result = await resolvedCommentaryGenerator(matchId, ball);
     } catch {
+      logTemplateFallback('commentary', 'generator_threw', { seq: ball.seq });
       result = { line: templateCommentary(ball), source: 'template' };
     }
     await publishCommentary(matchId, ball.seq, result);
   };
-
-  // Default production path batches commentary per over to protect Ask & chat moderation quota.
-  const commentaryBatcher = commentaryGenerator
-    ? null
-    : createCommentaryBatcher({
-        batchSize:
-          Number(process.env.COMMENTARY_AI_BATCH_SIZE) > 0
-            ? Number(process.env.COMMENTARY_AI_BATCH_SIZE)
-            : DEFAULT_COMMENTARY_BATCH_SIZE,
-        batchGenerator: createBatchCommentaryGenerator({
-          groqApiKey: process.env.GROQ_API_KEY,
-          geminiApiKey: process.env.GEMINI_API_KEY,
-          provider: process.env.AI_PROVIDER || process.env.MODERATION_PROVIDER,
-          groqModel: process.env.GROQ_MODEL,
-          geminiModel: process.env.GEMINI_MODEL,
-          maxCallsPerMinute:
-            Number(process.env.COMMENTARY_AI_RPM) > 0
-              ? Number(process.env.COMMENTARY_AI_RPM)
-              : DEFAULT_COMMENTARY_AI_RPM,
-          maxCallsPerDay:
-            Number(process.env.COMMENTARY_AI_RPD) > 0
-              ? Number(process.env.COMMENTARY_AI_RPD)
-              : DEFAULT_COMMENTARY_AI_RPD,
-        }),
-        onResult: async (matchId, entry) => {
-          await publishCommentary(matchId, entry.seq, { line: entry.line, source: entry.source });
-        },
-      });
 
   const generateAndBroadcastSummary = async (
     matchId: string,
@@ -408,11 +415,7 @@ export function createApp({
     db,
     (matchId, ball) => {
       broadcast(matchId, ball);
-      if (commentaryBatcher) {
-        commentaryBatcher.enqueue(matchId, ball);
-      } else {
-        void generateAndBroadcastCommentary(matchId, ball);
-      }
+      void generateAndBroadcastCommentary(matchId, ball);
       if (isOver(ball)) {
         void generateAndBroadcastSummary(matchId, ball.cycle, ball.innings === 2 ? 2 : 1);
       }
@@ -1058,7 +1061,6 @@ export function createApp({
     if (cluster && wasLeader) {
       void cluster.releaseLease(MATCH, instanceId).catch(() => undefined);
     }
-    commentaryBatcher?.stop();
   };
 
   const stopCluster = () => {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { sharedAiBudget, type AiBudget } from './aiBudget.ts';
-import { logAiFailure, readAiErrorCode } from './aiLog.ts';
+import { logAiFailure, logTemplateFallback, readAiErrorCode } from './aiLog.ts';
 import { computeScorecard, TEAMS, type Ball } from './cricket.ts';
 import { computeOverRuns } from './predictions.ts';
 import type { DbClientLike } from './simulator.ts';
@@ -318,11 +318,18 @@ export function createInningsSummaryGenerator(options: {
   };
 
   return async (facts: InningsFacts) => {
-    const fallback = () => ({ ...templateInningsSummary(facts), source: 'template' as const });
+    const fallback = (reason: string, detail?: string) => {
+      logTemplateFallback('summary', reason, { detail });
+      return { ...templateInningsSummary(facts), source: 'template' as const };
+    };
 
     const provider = pickProvider();
-    if (!provider || !budget.canUseLowPriority(provider)) {
-      return fallback();
+    if (!provider) {
+      return fallback('no_provider_configured');
+    }
+    const lowPriority = budget.checkLowPriority(provider);
+    if (!lowPriority.allowed) {
+      return fallback(lowPriority.reason);
     }
 
     const controller = new AbortController();
@@ -362,11 +369,13 @@ export function createInningsSummaryGenerator(options: {
             code,
             elapsedMs: performance.now() - startedAt,
           });
-          return fallback();
+          return fallback(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
           choices?: { message?: { content?: string } }[];
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
+        budget.recordUsage(provider, data.usage);
         rawText = data.choices?.[0]?.message?.content ?? '';
       } else {
         const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
@@ -386,6 +395,7 @@ export function createInningsSummaryGenerator(options: {
           signal: controller.signal,
         });
         budget.observeResponse(provider, res.status, res.headers);
+        budget.observeResponse(provider, res.status, res.headers);
         if (!res.ok) {
           const code = await readAiErrorCode(res);
           logAiFailure('summary', provider, {
@@ -393,7 +403,7 @@ export function createInningsSummaryGenerator(options: {
             code,
             elapsedMs: performance.now() - startedAt,
           });
-          return fallback();
+          return fallback(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
           candidates?: { content?: { parts?: { text?: string }[] } }[];
@@ -408,7 +418,7 @@ export function createInningsSummaryGenerator(options: {
           code: 'invalid_schema',
           elapsedMs: performance.now() - startedAt,
         });
-        return fallback();
+        return fallback('invalid_schema');
       }
 
       const candidate: SummaryContent = {
@@ -427,7 +437,7 @@ export function createInningsSummaryGenerator(options: {
           code: 'fact_check_failed',
           elapsedMs: performance.now() - startedAt,
         });
-        return fallback();
+        return fallback('fact_check_failed', check.reason);
       }
 
       return { ...candidate, source: 'ai' as const };
@@ -443,7 +453,7 @@ export function createInningsSummaryGenerator(options: {
         code,
         elapsedMs: performance.now() - startedAt,
       });
-      return fallback();
+      return fallback(code);
     } finally {
       clearTimeout(timer);
     }

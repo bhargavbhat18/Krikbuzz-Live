@@ -505,6 +505,40 @@ test('createAiBudget reserves quota for Ask/chat and respects 429 Retry-After co
   assert.equal(budget.canUseHighPriority('groq'), true);
   // Low priority still blocked until daily reset because remaining=0.
   assert.equal(budget.canUseLowPriority('groq'), false);
+  assert.equal(budget.checkLowPriority('groq').reason, 'request_reserve_reached');
+
+  // Developer-tier adaptive default (25% reserve, no free-tier hardcoded cap).
+  const devBudget = createAiBudget({ nowFn: () => clock });
+  devBudget.observeResponse(
+    'groq',
+    200,
+    new Headers({
+      'x-ratelimit-limit-requests': '10000',
+      'x-ratelimit-remaining-requests': '3000',
+      'x-ratelimit-reset-requests': '24h0m0s',
+      'x-ratelimit-limit-tokens': '200000',
+      'x-ratelimit-remaining-tokens': '150000',
+      'x-ratelimit-reset-tokens': '1m0s',
+    }),
+  );
+  assert.equal(devBudget.checkLowPriority('groq').allowed, true);
+  devBudget.recordUsage('groq', { prompt_tokens: 134, completion_tokens: 49, total_tokens: 183 });
+  assert.equal(devBudget.getState('groq').usage.totalTokens, 183);
+  assert.equal(devBudget.getState('groq').usage.calls, 1);
+
+  // Token reserve stops low-priority commentary when remaining tokens drop to <= 25%.
+  devBudget.observeResponse(
+    'groq',
+    200,
+    new Headers({
+      'x-ratelimit-limit-tokens': '200000',
+      'x-ratelimit-remaining-tokens': '49000',
+      'x-ratelimit-reset-tokens': '1m0s',
+    }),
+  );
+  assert.equal(devBudget.checkLowPriority('groq').allowed, false);
+  assert.equal(devBudget.checkLowPriority('groq').reason, 'token_reserve_reached');
+  assert.equal(devBudget.canUseHighPriority('groq'), true);
 });
 
 test('commentary batcher sends 1 AI call per over, fact-checks each line, and stops on reserved quota', async () => {
@@ -618,4 +652,84 @@ test('classifyAskWithKeywords covers all standard questions, explicit innings, p
 
   // Ambiguous phrasing returns null so callers can return 503.
   assert.equal(classifyAskWithKeywords('Explain the vibe of that spell'), null);
+});
+
+test('default commentary skips AI when zero fans are connected and resumes once a fan connects', async () => {
+  const db = new AiTestPool();
+  const prevKey = process.env.GROQ_API_KEY;
+  const prevProvider = process.env.AI_PROVIDER;
+  const prevFetch = globalThis.fetch;
+  let aiCalls = 0;
+
+  process.env.GROQ_API_KEY = 'fake-dev-key';
+  process.env.AI_PROVIDER = 'groq';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('api.groq.com')) {
+      aiCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const userJson = JSON.parse(body.messages?.[1]?.content ?? '{}');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: `FOUR! ${userJson.striker} drives ${userJson.bowler} for 4. Score ${userJson.score}.`,
+              },
+            },
+          ],
+          usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 },
+        }),
+        {
+          status: 200,
+          headers: {
+            'x-ratelimit-limit-requests': '10000',
+            'x-ratelimit-remaining-requests': '9999',
+            'x-ratelimit-limit-tokens': '200000',
+            'x-ratelimit-remaining-tokens': '199840',
+          },
+        },
+      );
+    }
+    return prevFetch(input, init);
+  }) as typeof fetch;
+
+  const inst = createApp({
+    db,
+    jwtSecret: TEST_SECRET,
+    authRateLimitMax: 100,
+    nextOutcome: () => ({ runs: 4, extra: null, wicket: false }),
+  });
+
+  await new Promise<void>((r) => inst.server.listen(0, r));
+  const { port } = inst.server.address() as AddressInfo;
+
+  try {
+    // 0 fans connected -> NO AI call made, instant template commentary saved.
+    await inst.simulateBall(MATCH);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(aiCalls, 0);
+    assert.equal(db.commentary[0]?.source, 'template');
+
+    // Connect 1 fan via WebSocket -> next ball DOES generate AI commentary.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${MATCH}&since=1`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await inst.simulateBall(MATCH);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(aiCalls, 1);
+    assert.equal(db.commentary.find((c) => c.seq === 2)?.source, 'ai');
+    ws.close();
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevKey;
+    if (prevProvider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = prevProvider;
+    for (const c of inst.wss.clients) c.close();
+    await new Promise<void>((r) => inst.wss.close(() => r()));
+    await new Promise<void>((r) => inst.server.close(() => r()));
+  }
 });

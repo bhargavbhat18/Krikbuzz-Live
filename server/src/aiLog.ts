@@ -19,3 +19,14 @@ export function logAiFailure(
     `[ai:${feature}] provider=${provider} status=${details.status ?? 'none'} code=${details.code} elapsedMs=${Math.round(details.elapsedMs)}`,
   );
 }
+
+export function logTemplateFallback(
+  feature: 'commentary' | 'summary',
+  reason: string,
+  details?: { seq?: number; detail?: string },
+): void {
+  const parts = [`[ai:${feature}:template]`, `reason=${reason}`];
+  if (typeof details?.seq === 'number') parts.push(`seq=${details.seq}`);
+  if (details?.detail) parts.push(`detail=${details.detail}`);
+  console.info(parts.join(' '));
+}
