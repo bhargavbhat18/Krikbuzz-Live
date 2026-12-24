@@ -133,13 +133,13 @@ export function PushToggle({ matchId, token }: Props) {
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
-      <div className="min-w-0 flex-1 text-slate-700">
+    <div className="glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs">
+      <div className="min-w-0 flex-1 text-emerald-100">
         {state === 'ios-needs-homescreen' && (
           <p>
-            <strong>Wicket alerts on iPhone:</strong> tap Share →{' '}
-            <strong>Add to Home Screen</strong> first, then reopen Krikbuzz Live to enable
-            notifications.
+            <strong className="text-white">Wicket alerts on iPhone:</strong> tap Share →{' '}
+            <strong className="text-white">Add to Home Screen</strong> first, then reopen Krikbuzz
+            Live to enable notifications.
           </p>
         )}
         {state === 'unsupported' && (
@@ -156,7 +156,7 @@ export function PushToggle({ matchId, token }: Props) {
           </p>
         )}
         {error && (
-          <p role="alert" className="mt-1 font-medium text-rose-700">
+          <p role="alert" className="mt-1 font-medium text-rose-200">
             {error}
           </p>
         )}
@@ -167,11 +167,9 @@ export function PushToggle({ matchId, token }: Props) {
           type="button"
           disabled={state === 'busy'}
           onClick={state === 'subscribed' ? handleDisable : handleEnable}
-          className={`min-h-[40px] shrink-0 rounded-lg px-3 text-xs font-semibold ${
-            state === 'subscribed'
-              ? 'border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
-              : 'bg-emerald-800 text-white hover:bg-emerald-900'
-          } disabled:opacity-60`}
+          className={`min-h-[38px] shrink-0 rounded-full px-3.5 text-xs font-bold disabled:opacity-60 ${
+            state === 'subscribed' ? 'glass-btn' : 'glass-btn-primary'
+          }`}
         >
           {state === 'busy'
             ? '...'
