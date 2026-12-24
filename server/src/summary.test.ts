@@ -233,6 +233,7 @@ test('createInningsSummaryGenerator uses AI when valid and falls back to templat
 
   const badAi = createInningsSummaryGenerator({
     groqApiKey: 'fake-key',
+    provider: 'groq',
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
@@ -256,6 +257,7 @@ test('createInningsSummaryGenerator uses AI when valid and falls back to templat
   const tpl = templateInningsSummary(facts);
   const goodAi = createInningsSummaryGenerator({
     groqApiKey: 'fake-key',
+    provider: 'groq',
     fetchImpl: async () =>
       new Response(
         JSON.stringify({

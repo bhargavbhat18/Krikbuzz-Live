@@ -174,6 +174,8 @@ const ASK_SYSTEM_PROMPT = [
   'Respond ONLY with valid JSON: {"type":"...","player":null,"innings":null}.',
 ].join(' ');
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
 export function createAskClassifier(options: {
   groqApiKey?: string;
   geminiApiKey?: string;
@@ -188,123 +190,147 @@ export function createAskClassifier(options: {
   const fetchFn = options.fetchImpl ?? fetch;
   const budget = options.budget ?? sharedAiBudget;
 
-  const pickProvider = (): 'groq' | 'gemini' | null => {
+  const getProviderOrder = (): ('groq' | 'gemini')[] => {
     const requested = options.provider?.trim().toLowerCase();
-    if (requested === 'groq') return options.groqApiKey?.trim() ? 'groq' : null;
-    if (requested === 'gemini') return options.geminiApiKey?.trim() ? 'gemini' : null;
-    if (options.groqApiKey?.trim()) return 'groq';
-    if (options.geminiApiKey?.trim()) return 'gemini';
-    return null;
+    const hasGroq = Boolean(options.groqApiKey?.trim());
+    const hasGemini = Boolean(options.geminiApiKey?.trim());
+    const primary: 'groq' | 'gemini' = requested === 'gemini' ? 'gemini' : 'groq';
+    const secondary: 'groq' | 'gemini' = primary === 'groq' ? 'gemini' : 'groq';
+    const order: ('groq' | 'gemini')[] = [];
+    if ((primary === 'groq' && hasGroq) || (primary === 'gemini' && hasGemini)) order.push(primary);
+    if ((secondary === 'groq' && hasGroq) || (secondary === 'gemini' && hasGemini)) order.push(secondary);
+    return order;
   };
 
   return async (question: string) => {
-    const provider = pickProvider();
-    if (!provider) {
+    const providers = getProviderOrder();
+    if (providers.length === 0) {
       return { status: 'unavailable', reason: 'No AI provider configured' };
     }
-    if (!budget.canUseHighPriority(provider)) {
-      logAiFailure('ask', provider, { status: 429, code: 'cooldown_active', elapsedMs: 0 });
-      return { status: 'unavailable', reason: 'AI provider cooling down after rate limit' };
-    }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const startedAt = performance.now();
-    try {
-      let rawText = '';
-      const payload = JSON.stringify({ question });
+    const payload = JSON.stringify({ question });
+    let lastReason = 'All AI providers unavailable';
 
-      if (provider === 'groq') {
-        const model = options.groqModel?.trim() || 'openai/gpt-oss-20b';
-        const isReasoningModel = model.includes('gpt-oss');
-        const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${options.groqApiKey!.trim()}`,
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0,
-            max_completion_tokens: isReasoningModel ? 512 : 80,
-            ...(isReasoningModel ? { reasoning_effort: 'low' } : {}),
-            response_format: { type: 'json_object' },
-            messages: [
-              { role: 'system', content: ASK_SYSTEM_PROMPT },
-              { role: 'user', content: payload },
-            ],
-          }),
-          signal: controller.signal,
-        });
-        budget.observeResponse(provider, res.status, res.headers);
-        if (!res.ok) {
-          const code = await readAiErrorCode(res);
-          logAiFailure('ask', provider, {
-            status: res.status,
-            code,
-            elapsedMs: performance.now() - startedAt,
-          });
-          return { status: 'unavailable', reason: `Groq HTTP ${res.status}` };
-        }
-        const data = (await res.json()) as {
-          choices?: { message?: { content?: string } }[];
-        };
-        rawText = data.choices?.[0]?.message?.content ?? '';
-      } else {
-        const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.geminiApiKey!.trim())}`;
-        const res = await fetchFn(endpoint, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: ASK_SYSTEM_PROMPT }] },
-            contents: [{ role: 'user', parts: [{ text: payload }] }],
-            generationConfig: {
-              temperature: 0,
-              maxOutputTokens: 80,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: controller.signal,
-        });
-        budget.observeResponse(provider, res.status, res.headers);
-        if (!res.ok) {
-          const code = await readAiErrorCode(res);
-          logAiFailure('ask', provider, {
-            status: res.status,
-            code,
-            elapsedMs: performance.now() - startedAt,
-          });
-          return { status: 'unavailable', reason: `Gemini HTTP ${res.status}` };
-        }
-        const data = (await res.json()) as {
-          candidates?: { content?: { parts?: { text?: string }[] } }[];
-        };
-        rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    for (const provider of providers) {
+      if (!budget.canUseHighPriority(provider)) {
+        logAiFailure('ask', provider, { status: 429, code: 'cooldown_active', elapsedMs: 0 });
+        lastReason = `${provider} cooling down after rate limit`;
+        continue;
       }
 
-      const parsed = askIntentSchema.safeParse(JSON.parse(rawText));
-      if (!parsed.success) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const startedAt = performance.now();
+      try {
+        let rawText = '';
+
+        if (provider === 'groq') {
+          const model = options.groqModel?.trim() || 'openai/gpt-oss-20b';
+          const isReasoningModel = model.includes('gpt-oss');
+          const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${options.groqApiKey!.trim()}`,
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0,
+              max_completion_tokens: isReasoningModel ? 512 : 80,
+              ...(isReasoningModel ? { reasoning_effort: 'low' } : {}),
+              response_format: { type: 'json_object' },
+              messages: [
+                { role: 'system', content: ASK_SYSTEM_PROMPT },
+                { role: 'user', content: payload },
+              ],
+            }),
+            signal: controller.signal,
+          });
+          budget.observeResponse(provider, res.status, res.headers);
+          if (!res.ok) {
+            const code = await readAiErrorCode(res);
+            logAiFailure('ask', provider, {
+              status: res.status,
+              code,
+              elapsedMs: performance.now() - startedAt,
+            });
+            lastReason = `Groq HTTP ${res.status}`;
+            continue;
+          }
+          const data = (await res.json()) as {
+            choices?: { message?: { content?: string } }[];
+            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+          };
+          budget.recordUsage(provider, data.usage);
+          rawText = data.choices?.[0]?.message?.content ?? '';
+        } else {
+          const model = options.geminiModel?.trim() || DEFAULT_GEMINI_MODEL;
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.geminiApiKey!.trim())}`;
+          const res = await fetchFn(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: ASK_SYSTEM_PROMPT }] },
+              contents: [{ role: 'user', parts: [{ text: payload }] }],
+              generationConfig: {
+                temperature: 0,
+                maxOutputTokens: 120,
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: controller.signal,
+          });
+          budget.observeResponse(provider, res.status, res.headers);
+          if (!res.ok) {
+            const code = await readAiErrorCode(res);
+            logAiFailure('ask', provider, {
+              status: res.status,
+              code,
+              elapsedMs: performance.now() - startedAt,
+            });
+            lastReason = `Gemini HTTP ${res.status}`;
+            continue;
+          }
+          const data = (await res.json()) as {
+            candidates?: { content?: { parts?: { text?: string }[] } }[];
+            usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+          };
+          if (data.usageMetadata) {
+            budget.recordUsage(provider, {
+              prompt_tokens: data.usageMetadata.promptTokenCount,
+              completion_tokens: data.usageMetadata.candidatesTokenCount,
+              total_tokens: data.usageMetadata.totalTokenCount,
+            });
+          }
+          rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        }
+
+        const parsed = askIntentSchema.safeParse(JSON.parse(rawText));
+        if (!parsed.success) {
+          logAiFailure('ask', provider, {
+            status: 200,
+            code: 'invalid_schema',
+            elapsedMs: performance.now() - startedAt,
+          });
+          lastReason = 'Invalid classifier output';
+          continue;
+        }
+        return { status: 'ok', intent: parsed.data };
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const code = isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error';
         logAiFailure('ask', provider, {
-          status: 200,
-          code: 'invalid_schema',
+          status: null,
+          code,
           elapsedMs: performance.now() - startedAt,
         });
-        return { status: 'unavailable', reason: 'Invalid classifier output' };
+        lastReason = 'Classifier request failed or timed out';
+      } finally {
+        clearTimeout(timer);
       }
-      return { status: 'ok', intent: parsed.data };
-    } catch (err) {
-      const isAbort = err instanceof Error && err.name === 'AbortError';
-      const code = isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error';
-      logAiFailure('ask', provider, {
-        status: null,
-        code,
-        elapsedMs: performance.now() - startedAt,
-      });
-      return { status: 'unavailable', reason: 'Classifier request failed or timed out' };
-    } finally {
-      clearTimeout(timer);
     }
+
+    return { status: 'unavailable', reason: lastReason };
   };
 }
 

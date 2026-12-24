@@ -14,6 +14,8 @@ export type LiveFeedSnapshot = {
 };
 
 export type SocketLike = {
+  readyState?: number;
+  send?: (data: string) => void;
   onopen: (() => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onclose: (() => void) | null;
@@ -201,6 +203,7 @@ export class LiveMatchConnection {
   private inCatchup = false;
   private catchupCounter = 0;
   private disposed = false;
+  private pageVisible = true;
   private removeNetworkListeners: (() => void) | null = null;
 
   private readonly fetchFn: typeof fetch;
@@ -392,6 +395,7 @@ export class LiveMatchConnection {
         this.scheduleCatchupEnd();
       }
       this.emit();
+      this.setPageVisibility(this.pageVisible);
       this.opts.onSocketOpen?.(isReconnect);
     };
 
@@ -483,6 +487,17 @@ export class LiveMatchConnection {
       this.reconnectTimer = null;
       this.connectSocket();
     }, delay);
+  }
+
+  setPageVisibility(visible: boolean): void {
+    this.pageVisible = visible;
+    if (this.socket && this.socket.readyState === 1 && typeof this.socket.send === 'function') {
+      try {
+        this.socket.send(JSON.stringify({ type: 'visibility', visible }));
+      } catch {
+        // Ignore visibility send failures.
+      }
+    }
   }
 
   retry(): void {

@@ -556,6 +556,7 @@ test('commentary batcher sends 1 AI call per over, fact-checks each line, and st
   let apiCalls = 0;
   const batchGenerator = createBatchCommentaryGenerator({
     groqApiKey: 'fake-key',
+    provider: 'groq',
     budget,
     maxCallsPerMinute: 10,
     maxCallsPerDay: 30,
@@ -654,41 +655,43 @@ test('classifyAskWithKeywords covers all standard questions, explicit innings, p
   assert.equal(classifyAskWithKeywords('Explain the vibe of that spell'), null);
 });
 
-test('default commentary skips AI when zero fans are connected and resumes once a fan connects', async () => {
+test('default commentary uses 1 Gemini batch per over only while a visible fan is connected', async () => {
   const db = new AiTestPool();
-  const prevKey = process.env.GROQ_API_KEY;
-  const prevProvider = process.env.AI_PROVIDER;
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  const prevProvider = process.env.COMMENTARY_PROVIDER;
   const prevFetch = globalThis.fetch;
-  let aiCalls = 0;
+  let geminiCalls = 0;
 
-  process.env.GROQ_API_KEY = 'fake-dev-key';
-  process.env.AI_PROVIDER = 'groq';
+  process.env.GEMINI_API_KEY = 'fake-gemini-key';
+  process.env.COMMENTARY_PROVIDER = 'gemini';
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
-    if (url.includes('api.groq.com')) {
-      aiCalls += 1;
+    if (url.includes('generativelanguage.googleapis.com')) {
+      geminiCalls += 1;
       const body = JSON.parse(String(init?.body ?? '{}'));
-      const userJson = JSON.parse(body.messages?.[1]?.content ?? '{}');
+      const userJson = JSON.parse(body.contents?.[0]?.parts?.[0]?.text ?? '{}');
+      const balls = userJson.balls as { seq: number; striker: string; bowler: string; score: string }[];
       return new Response(
         JSON.stringify({
-          choices: [
+          candidates: [
             {
-              message: {
-                content: `FOUR! ${userJson.striker} drives ${userJson.bowler} for 4. Score ${userJson.score}.`,
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      lines: balls.map((b) => ({
+                        seq: b.seq,
+                        line: `FOUR! ${b.striker} drives ${b.bowler} for 4. Score ${b.score}.`,
+                      })),
+                    }),
+                  },
+                ],
               },
             },
           ],
-          usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 },
+          usageMetadata: { promptTokenCount: 220, candidatesTokenCount: 110, totalTokenCount: 330 },
         }),
-        {
-          status: 200,
-          headers: {
-            'x-ratelimit-limit-requests': '10000',
-            'x-ratelimit-remaining-requests': '9999',
-            'x-ratelimit-limit-tokens': '200000',
-            'x-ratelimit-remaining-tokens': '199840',
-          },
-        },
+        { status: 200 },
       );
     }
     return prevFetch(input, init);
@@ -705,31 +708,101 @@ test('default commentary skips AI when zero fans are connected and resumes once 
   const { port } = inst.server.address() as AddressInfo;
 
   try {
-    // 0 fans connected -> NO AI call made, instant template commentary saved.
-    await inst.simulateBall(MATCH);
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(aiCalls, 0);
-    assert.equal(db.commentary[0]?.source, 'template');
+    // Over 1 with 0 fans connected -> NO Gemini call made, all 6 balls get template commentary.
+    for (let i = 0; i < 6; i += 1) {
+      await inst.simulateBall(MATCH);
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(geminiCalls, 0);
+    assert.equal(db.commentary.length, 6);
+    assert.ok(db.commentary.every((c) => c.source === 'template'));
 
-    // Connect 1 fan via WebSocket -> next ball DOES generate AI commentary.
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${MATCH}&since=1`);
+    // Connect a fan who marks the tab HIDDEN -> still NO Gemini call made!
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${MATCH}&since=6`);
     await new Promise<void>((resolve, reject) => {
       ws.once('open', resolve);
       ws.once('error', reject);
     });
-    await inst.simulateBall(MATCH);
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(aiCalls, 1);
-    assert.equal(db.commentary.find((c) => c.seq === 2)?.source, 'ai');
+    ws.send(JSON.stringify({ type: 'visibility', visible: false }));
+    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 6; i += 1) {
+      await inst.simulateBall(MATCH);
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(geminiCalls, 0);
+    assert.equal(db.commentary.length, 12);
+    assert.ok(db.commentary.slice(6).every((c) => c.source === 'template'));
+
+    // Fan tab becomes VISIBLE -> Over 3 makes EXACTLY 1 Gemini batch call for all 6 balls!
+    ws.send(JSON.stringify({ type: 'visibility', visible: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 6; i += 1) {
+      await inst.simulateBall(MATCH);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(geminiCalls, 1);
+    assert.equal(db.commentary.length, 18);
+    assert.ok(db.commentary.slice(12).every((c) => c.source === 'ai'));
     ws.close();
   } finally {
     globalThis.fetch = prevFetch;
-    if (prevKey === undefined) delete process.env.GROQ_API_KEY;
-    else process.env.GROQ_API_KEY = prevKey;
-    if (prevProvider === undefined) delete process.env.AI_PROVIDER;
-    else process.env.AI_PROVIDER = prevProvider;
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
+    if (prevProvider === undefined) delete process.env.COMMENTARY_PROVIDER;
+    else process.env.COMMENTARY_PROVIDER = prevProvider;
     for (const c of inst.wss.clients) c.close();
     await new Promise<void>((r) => inst.wss.close(() => r()));
     await new Promise<void>((r) => inst.server.close(() => r()));
   }
+});
+
+test('Ask and chat moderation fall back to the other provider when primary hits 429', async () => {
+  const { createAiModerator } = await import('./chat.ts');
+  const budget = createAiBudget();
+  const called: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('api.groq.com')) {
+      called.push('groq');
+      return new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded' } }), {
+        status: 429,
+        headers: { 'retry-after': '60' },
+      });
+    }
+    if (url.includes('generativelanguage.googleapis.com')) {
+      called.push('gemini');
+      const isAsk = url.includes('gemini-3.5-flash-lite');
+      const text = isAsk && called.length === 2
+        ? JSON.stringify({ type: 'score', player: null, innings: null })
+        : JSON.stringify({ allowed: true });
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  }) as typeof fetch;
+
+  const ask = createAskClassifier({
+    groqApiKey: 'fake-groq',
+    geminiApiKey: 'fake-gemini',
+    provider: 'groq',
+    budget,
+    fetchImpl,
+  });
+  const askRes = await ask('What is the score?');
+  assert.equal(askRes.status, 'ok');
+  assert.deepEqual(called, ['groq', 'gemini']);
+
+  const mod = createAiModerator({
+    groqApiKey: 'fake-groq',
+    geminiApiKey: 'fake-gemini',
+    provider: 'groq',
+    budget,
+    fetchImpl,
+  });
+  const modRes = await mod('What a cover drive!');
+  assert.equal(modRes.status, 'allow');
+  // Groq was already in 60s cooldown, so moderation went straight to Gemini.
+  assert.deepEqual(called, ['groq', 'gemini', 'gemini']);
 });

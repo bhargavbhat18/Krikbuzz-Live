@@ -18,9 +18,10 @@ export type CommentaryGeneratorFn = (
 ) => Promise<{ line: string; source: 'ai' | 'template' }>;
 
 export const COMMENTARY_TIMEOUT_MS = 3_500;
-export const DEFAULT_COMMENTARY_AI_RPM = 60;
-// 0 = no artificial daily cap; Groq's x-ratelimit-* headers + adaptive reserve enforce the active plan.
-export const DEFAULT_COMMENTARY_AI_RPD = 0;
+export const DEFAULT_GEMINI_COMMENTARY_MODEL = 'gemini-3.5-flash-lite';
+// Safe defaults for Gemini Flash-Lite free tier (~15 RPM / ~500 RPD) with 1 batched request per over.
+export const DEFAULT_COMMENTARY_AI_RPM = 12;
+export const DEFAULT_COMMENTARY_AI_RPD = 450;
 export const DEFAULT_COMMENTARY_BATCH_SIZE = 6;
 export const DEFAULT_COMMENTARY_BATCH_WAIT_MS = 20_000;
 
@@ -291,7 +292,7 @@ export function createCommentaryGenerator(options: {
         budget.recordUsage(provider, data.usage);
         line = data.choices?.[0]?.message?.content?.trim() ?? '';
       } else {
-        const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
+        const model = options.geminiModel?.trim() || DEFAULT_GEMINI_COMMENTARY_MODEL;
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.geminiApiKey!.trim())}`;
         const res = await fetchFn(endpoint, {
           method: 'POST',
@@ -389,33 +390,43 @@ export function createBatchCommentaryGenerator(options: {
   const dayHits: number[] = [];
 
   const pickProvider = (): 'groq' | 'gemini' | null => {
-    const requested = options.provider?.trim().toLowerCase();
-    if (requested === 'groq') return options.groqApiKey?.trim() ? 'groq' : null;
+    const requested = options.provider?.trim().toLowerCase() || 'gemini';
     if (requested === 'gemini') return options.geminiApiKey?.trim() ? 'gemini' : null;
-    if (options.groqApiKey?.trim()) return 'groq';
-    if (options.geminiApiKey?.trim()) return 'gemini';
+    if (requested === 'groq') return options.groqApiKey?.trim() ? 'groq' : null;
     return null;
   };
 
-  const canSpend = (): boolean => {
-    if (maxRpm <= 0 || maxRpd <= 0) return false;
+  const canSpend = (): { ok: true } | { ok: false; reason: string } => {
+    if (maxRpm <= 0) return { ok: false, reason: 'rpm_disabled' };
     const now = nowFn();
     while (minuteHits.length > 0 && minuteHits[0] <= now - 60_000) minuteHits.shift();
     while (dayHits.length > 0 && dayHits[0] <= now - 86_400_000) dayHits.shift();
-    if (minuteHits.length >= maxRpm || dayHits.length >= maxRpd) return false;
+    if (minuteHits.length >= maxRpm) return { ok: false, reason: 'rpm_limit_reached' };
+    if (maxRpd > 0 && dayHits.length >= maxRpd) return { ok: false, reason: 'rpd_limit_reached' };
     minuteHits.push(now);
     dayHits.push(now);
-    return true;
+    return { ok: true };
   };
 
   return async (_matchId, balls) => {
-    const fallbackAll = () =>
-      balls.map((ball) => ({ seq: ball.seq, line: templateCommentary(ball), source: 'template' as const }));
+    const fallbackAll = (reason: string, detail?: string) =>
+      balls.map((ball) => {
+        logTemplateFallback('commentary', reason, { seq: ball.seq, detail });
+        return { seq: ball.seq, line: templateCommentary(ball), source: 'template' as const };
+      });
 
     if (balls.length === 0) return [];
     const provider = pickProvider();
-    if (!provider || !budget.canUseLowPriority(provider) || !canSpend()) {
-      return fallbackAll();
+    if (!provider) {
+      return fallbackAll('no_provider_configured');
+    }
+    const lowPriority = budget.checkLowPriority(provider);
+    if (!lowPriority.allowed) {
+      return fallbackAll(lowPriority.reason);
+    }
+    const localBudget = canSpend();
+    if (!localBudget.ok) {
+      return fallbackAll(localBudget.reason);
     }
 
     const payload = JSON.stringify({
@@ -470,14 +481,16 @@ export function createBatchCommentaryGenerator(options: {
             code,
             elapsedMs: performance.now() - startedAt,
           });
-          return fallbackAll();
+          return fallbackAll(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
           choices?: { message?: { content?: string } }[];
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
+        budget.recordUsage(provider, data.usage);
         rawText = data.choices?.[0]?.message?.content ?? '';
       } else {
-        const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
+        const model = options.geminiModel?.trim() || DEFAULT_GEMINI_COMMENTARY_MODEL;
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.geminiApiKey!.trim())}`;
         const res = await fetchFn(endpoint, {
           method: 'POST',
@@ -487,7 +500,7 @@ export function createBatchCommentaryGenerator(options: {
             contents: [{ role: 'user', parts: [{ text: payload }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 350,
+              maxOutputTokens: 450,
               responseMimeType: 'application/json',
             },
           }),
@@ -501,11 +514,19 @@ export function createBatchCommentaryGenerator(options: {
             code,
             elapsedMs: performance.now() - startedAt,
           });
-          return fallbackAll();
+          return fallbackAll(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
           candidates?: { content?: { parts?: { text?: string }[] } }[];
+          usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
         };
+        if (data.usageMetadata) {
+          budget.recordUsage(provider, {
+            prompt_tokens: data.usageMetadata.promptTokenCount,
+            completion_tokens: data.usageMetadata.candidatesTokenCount,
+            total_tokens: data.usageMetadata.totalTokenCount,
+          });
+        }
         rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
       }
 
@@ -516,25 +537,35 @@ export function createBatchCommentaryGenerator(options: {
           code: 'invalid_schema',
           elapsedMs: performance.now() - startedAt,
         });
-        return fallbackAll();
+        return fallbackAll('invalid_schema');
       }
 
       const bySeq = new Map(parsed.data.lines.map((entry) => [entry.seq, entry.line]));
       return balls.map((ball) => {
         const candidate = bySeq.get(ball.seq)?.replace(/^["']|["']$/g, '').trim() ?? '';
-        if (!candidate || !factCheckCommentary(candidate, ball).ok) {
+        if (!candidate) {
+          logTemplateFallback('commentary', 'missing_in_batch', { seq: ball.seq });
+          return { seq: ball.seq, line: templateCommentary(ball), source: 'template' as const };
+        }
+        const check = factCheckCommentary(candidate, ball);
+        if (!check.ok) {
+          logTemplateFallback('commentary', 'fact_check_failed', {
+            seq: ball.seq,
+            detail: check.reason,
+          });
           return { seq: ball.seq, line: templateCommentary(ball), source: 'template' as const };
         }
         return { seq: ball.seq, line: candidate, source: 'ai' as const };
       });
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
+      const code = isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error';
       logAiFailure('commentary', provider, {
         status: null,
-        code: isAbort ? 'timeout' : err instanceof SyntaxError ? 'invalid_json' : 'request_error',
+        code,
         elapsedMs: performance.now() - startedAt,
       });
-      return fallbackAll();
+      return fallbackAll(code);
     } finally {
       clearTimeout(timer);
     }

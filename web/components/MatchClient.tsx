@@ -211,7 +211,9 @@ export function MatchClient() {
       setSpeaking(false);
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
+      const visible = document.visibilityState === 'visible';
+      connectionRef.current?.setPageVisibility(visible);
+      if (!visible) {
         cancelAllSpeech();
       }
     };
@@ -451,6 +453,9 @@ export function MatchClient() {
       },
     });
     connectionRef.current = connection;
+    connection.setPageVisibility(
+      typeof document === 'undefined' || document.visibilityState === 'visible',
+    );
     void connection.start();
 
     return () => {

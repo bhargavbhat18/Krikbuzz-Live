@@ -309,11 +309,9 @@ export function createInningsSummaryGenerator(options: {
   const budget = options.budget ?? sharedAiBudget;
 
   const pickProvider = (): 'groq' | 'gemini' | null => {
-    const requested = options.provider?.trim().toLowerCase();
-    if (requested === 'groq') return options.groqApiKey?.trim() ? 'groq' : null;
+    const requested = (options.provider?.trim().toLowerCase() || 'gemini');
     if (requested === 'gemini') return options.geminiApiKey?.trim() ? 'gemini' : null;
-    if (options.groqApiKey?.trim()) return 'groq';
-    if (options.geminiApiKey?.trim()) return 'gemini';
+    if (requested === 'groq') return options.groqApiKey?.trim() ? 'groq' : null;
     return null;
   };
 
@@ -378,7 +376,7 @@ export function createInningsSummaryGenerator(options: {
         budget.recordUsage(provider, data.usage);
         rawText = data.choices?.[0]?.message?.content ?? '';
       } else {
-        const model = options.geminiModel?.trim() || 'gemini-2.0-flash';
+        const model = options.geminiModel?.trim() || 'gemini-3.5-flash-lite';
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.geminiApiKey!.trim())}`;
         const res = await fetchFn(endpoint, {
           method: 'POST',
