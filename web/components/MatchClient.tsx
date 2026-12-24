@@ -16,6 +16,7 @@ import {
 import { fetchLeaderboard, fetchPredictions } from '@/lib/predictions';
 import { fetchSummaries, mergeSummaries } from '@/lib/summaries';
 import { LatestLineSpeaker, speakText, stopSpeaking } from '@/lib/voice';
+import { WicketOverlayTracker, type WicketOverlayData } from '@/lib/wicketOverlay';
 import type {
   Ball,
   ChatMessage,
@@ -33,17 +34,18 @@ import { PushToggle } from './PushToggle';
 import { ScorecardView } from './ScorecardView';
 import { AUTH_CHANGE_EVENT } from './SiteHeader';
 import { SummaryCard } from './SummaryCard';
+import { WicketOverlay } from './WicketOverlay';
 
 type TabKey = 'feed' | 'scorecard' | 'predictions' | 'chat' | 'ask';
 const TAB_ORDER: readonly TabKey[] = ['feed', 'scorecard', 'predictions', 'chat', 'ask'];
 
 const CHIP_STYLES = {
-  dot: 'bg-slate-200 text-slate-800 border-slate-300',
-  run: 'bg-emerald-100 text-emerald-950 border-emerald-300',
-  four: 'bg-sky-600 text-white border-sky-700',
-  six: 'bg-violet-600 text-white border-violet-700',
-  wicket: 'bg-rose-600 text-white border-rose-700',
-  extra: 'bg-amber-200 text-amber-950 border-amber-400',
+  dot: 'bg-white/15 text-emerald-100 border-white/25',
+  run: 'bg-emerald-400/25 text-emerald-50 border-emerald-300/40',
+  four: 'bg-sky-500 text-white border-sky-300/70',
+  six: 'bg-violet-500 text-white border-violet-300/70',
+  wicket: 'bg-rose-500 text-white border-rose-300/70',
+  extra: 'bg-amber-300/90 text-amber-950 border-amber-200',
 } as const;
 
 function StatusBadge({
@@ -152,9 +154,14 @@ export function MatchClient() {
   const [muted, setMuted] = useState(false);
   const [readCommentaryAloud, setReadCommentaryAloud] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [wicketOverlay, setWicketOverlay] = useState<WicketOverlayData | null>(null);
   const maxCommentarySeqRef = useRef(0);
   const latestBallSeqRef = useRef(0);
   const speakerRef = useRef<LatestLineSpeaker | null>(null);
+  const wicketTrackerRef = useRef<WicketOverlayTracker | null>(null);
+  if (!wicketTrackerRef.current) {
+    wicketTrackerRef.current = new WicketOverlayTracker();
+  }
 
   if (!speakerRef.current) {
     speakerRef.current = new LatestLineSpeaker({
@@ -314,6 +321,9 @@ export function MatchClient() {
       wsUrl,
       matchId,
       onState: (next) => {
+        if (next.phase === 'ready') {
+          wicketTrackerRef.current?.setBaseline(next.lastSeq);
+        }
         if (next.lastSeq > latestBallSeqRef.current) {
           latestBallSeqRef.current = next.lastSeq;
         }
@@ -328,7 +338,14 @@ export function MatchClient() {
           return next;
         });
       },
-      onNewBalls: () => {
+      onNewBalls: (added, meta) => {
+        const source = meta?.isReplay ? 'replay' : 'live';
+        for (const ball of added) {
+          const trigger = wicketTrackerRef.current?.consider(ball, source);
+          if (trigger) {
+            setWicketOverlay(trigger);
+          }
+        }
         scheduleLiveRefresh();
       },
       onChatMessage: (message) => {
@@ -435,8 +452,12 @@ export function MatchClient() {
   const runsNeeded = target !== null ? Math.max(0, target - totalRuns) : null;
   const ballsLeft = target !== null ? Math.max(0, 120 - legalBalls) : null;
 
+  const closeWicketOverlay = useCallback(() => setWicketOverlay(null), []);
+
   return (
     <div className="space-y-4">
+      <WicketOverlay data={wicketOverlay} onClose={closeWicketOverlay} />
+
       {/* Single polite live region strictly for wickets and boundaries */}
       <div
         role="status"
@@ -454,18 +475,18 @@ export function MatchClient() {
           aria-label="Loading match"
           className="space-y-4"
         >
-          <div className="space-y-3 rounded-2xl bg-emerald-950 p-4 text-white">
+          <div className="glass-hero space-y-3 rounded-3xl p-5 text-white">
             <div className="flex items-center justify-between">
-              <div className="h-4 w-28 animate-pulse rounded bg-emerald-800" />
-              <div className="h-6 w-20 animate-pulse rounded-full bg-emerald-800" />
+              <div className="h-4 w-28 animate-pulse rounded-full bg-white/15" />
+              <div className="h-6 w-20 animate-pulse rounded-full bg-white/15" />
             </div>
-            <div className="h-9 w-36 animate-pulse rounded bg-emerald-800" />
-            <div className="h-4 w-48 animate-pulse rounded bg-emerald-800" />
+            <div className="h-12 w-40 animate-pulse rounded-2xl bg-white/15" />
+            <div className="h-4 w-48 animate-pulse rounded-full bg-white/15" />
           </div>
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
-            <div className="h-5 w-32 animate-pulse rounded bg-slate-200" />
-            <div className="h-12 w-full animate-pulse rounded bg-slate-100" />
-            <div className="h-12 w-full animate-pulse rounded bg-slate-100" />
+          <div className="glass-panel space-y-2 rounded-2xl p-4">
+            <div className="h-5 w-32 animate-pulse rounded bg-white/10" />
+            <div className="h-12 w-full animate-pulse rounded-xl bg-white/10" />
+            <div className="h-12 w-full animate-pulse rounded-xl bg-white/10" />
           </div>
         </section>
       )}
@@ -474,16 +495,16 @@ export function MatchClient() {
       {snapshot.phase === 'error' && (
         <section
           role="alert"
-          className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-rose-950"
+          className="glass-card space-y-3 rounded-3xl border-rose-300/40 p-5 text-rose-50"
         >
           <h1 className="text-xl font-bold">Could not load live match</h1>
-          <p className="text-sm text-rose-900">
+          <p className="text-sm text-rose-100">
             {snapshot.error ?? 'Check that the server is running and try again.'}
           </p>
           <button
             type="button"
             onClick={handleRetry}
-            className="min-h-[44px] rounded-lg bg-rose-700 px-5 text-sm font-semibold text-white hover:bg-rose-800"
+            className="min-h-[44px] rounded-full bg-rose-500 px-5 text-sm font-bold text-white transition-colors hover:bg-rose-400"
           >
             Retry
           </button>
@@ -499,7 +520,7 @@ export function MatchClient() {
             snapshot.missedBallsCount > 0 && (
               <div
                 role="status"
-                className="flex items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-950 sm:text-sm"
+                className="glass-card flex items-center justify-between gap-2 rounded-2xl border-emerald-300/40 px-3.5 py-2.5 text-xs font-medium text-emerald-50 sm:text-sm"
               >
                 <span>
                   Reconnected — {snapshot.missedBallsCount}{' '}
@@ -508,7 +529,7 @@ export function MatchClient() {
                 <button
                   type="button"
                   onClick={() => setMissedDismissed(true)}
-                  className="min-h-[36px] shrink-0 rounded-md px-2.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                  className="glass-btn min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold"
                 >
                   Dismiss
                 </button>
@@ -518,16 +539,16 @@ export function MatchClient() {
           {/* Scoreboard card */}
           <section
             aria-label="Live scoreboard"
-            className="overflow-hidden rounded-2xl bg-emerald-950 text-white shadow-sm"
+            className="glass-hero overflow-hidden rounded-3xl text-white"
           >
-            <div className="space-y-3 p-4">
+            <div className="space-y-3.5 p-4 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <p className="text-xs font-medium tracking-wide text-emerald-300 uppercase">
+                  <p className="text-xs font-semibold tracking-wider text-emerald-200 uppercase">
                     Demo T20 &middot; Match {cycleNum} &middot; Inn {inningsNum}
                   </p>
-                  <h1 className="mt-0.5 text-lg font-bold leading-snug sm:text-xl">
-                    {battingTeam} <span className="font-normal text-emerald-300">vs</span>{' '}
+                  <h1 className="mt-0.5 text-lg font-bold leading-snug sm:text-2xl">
+                    {battingTeam} <span className="font-normal text-emerald-200/80">vs</span>{' '}
                     {bowlingTeam}
                   </h1>
                 </div>
@@ -538,7 +559,7 @@ export function MatchClient() {
               </div>
 
               {snapshot.connectionStatus !== 'live' && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-900/70 px-3 py-2 text-xs text-emerald-100">
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-300/30 bg-amber-500/15 px-3 py-2 text-xs text-amber-50">
                   <span>
                     {snapshot.connectionStatus === 'offline'
                       ? 'You are offline. Live updates paused.'
@@ -547,19 +568,19 @@ export function MatchClient() {
                   <button
                     type="button"
                     onClick={handleRetry}
-                    className="min-h-[36px] shrink-0 rounded-md bg-emerald-500 px-3 text-xs font-bold text-emerald-950 hover:bg-emerald-400"
+                    className="glass-btn-primary min-h-[36px] shrink-0 rounded-full px-3.5 text-xs font-bold"
                   >
                     Retry
                   </button>
                 </div>
               )}
 
-              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pt-1 tabular-nums">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 pt-1 tabular-nums">
                 <div className="flex items-baseline gap-2.5">
-                  <span className="text-4xl font-extrabold tracking-tight">
+                  <span className="text-5xl font-extrabold tracking-tight text-white drop-shadow-sm sm:text-6xl">
                     {totalRuns}/{totalWickets}
                   </span>
-                  <span className="text-base font-medium text-emerald-200">
+                  <span className="text-base font-semibold text-emerald-200 sm:text-lg">
                     ({overs} ov)
                   </span>
                 </div>
@@ -568,7 +589,7 @@ export function MatchClient() {
                     CRR <strong className="font-bold text-white">{runRate.toFixed(2)}</strong>
                   </p>
                   {target !== null && (
-                    <p className="text-xs font-semibold text-amber-300">
+                    <p className="text-xs font-semibold text-amber-200">
                       Target {target}
                       {runsNeeded !== null && runsNeeded > 0 && ballsLeft !== null
                         ? ` · Need ${runsNeeded} off ${ballsLeft}`
@@ -583,9 +604,9 @@ export function MatchClient() {
 
             {/* Active batters and bowler */}
             {(strikerName || nonStrikerName || bowlerName) && (
-              <div className="grid grid-cols-1 gap-2 border-t border-emerald-900 bg-emerald-900/40 px-4 py-3 text-xs tabular-nums sm:grid-cols-2 sm:text-sm">
+              <div className="grid grid-cols-1 gap-2 border-t border-white/15 bg-black/20 px-4 py-3 text-xs tabular-nums sm:grid-cols-2 sm:px-6 sm:text-sm">
                 <div className="space-y-1">
-                  <p className="text-[11px] font-semibold tracking-wide text-emerald-300 uppercase">
+                  <p className="text-[11px] font-semibold tracking-wider text-emerald-200 uppercase">
                     Batters
                   </p>
                   {strikerName && (
@@ -604,8 +625,8 @@ export function MatchClient() {
                   )}
                   {nonStrikerName && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-emerald-100">{nonStrikerName}</span>
-                      <span className="shrink-0 text-emerald-200">
+                      <span className="truncate text-emerald-100/90">{nonStrikerName}</span>
+                      <span className="shrink-0 text-emerald-200/90">
                         {nonStrikerLine ? `${nonStrikerLine.runs} (${nonStrikerLine.balls})` : '—'}
                       </span>
                     </div>
@@ -613,8 +634,8 @@ export function MatchClient() {
                 </div>
 
                 {bowlerName && (
-                  <div className="space-y-1 border-t border-emerald-800/80 pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
-                    <p className="text-[11px] font-semibold tracking-wide text-emerald-300 uppercase">
+                  <div className="space-y-1 border-t border-white/15 pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-4">
+                    <p className="text-[11px] font-semibold tracking-wider text-emerald-200 uppercase">
                       Bowler
                     </p>
                     <div className="flex items-center justify-between gap-2">
@@ -631,13 +652,13 @@ export function MatchClient() {
             )}
 
             {/* This over's balls */}
-            <div className="border-t border-emerald-900 bg-white px-4 py-2.5 text-slate-900">
-              <div className="flex items-center gap-2">
-                <h2 className="shrink-0 text-xs font-bold tracking-wide text-slate-600 uppercase">
+            <div className="border-t border-white/15 bg-black/25 px-4 py-3 sm:px-6">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="shrink-0 text-xs font-bold tracking-wider text-emerald-200 uppercase">
                   This Over
                 </h2>
                 {currentOverBalls.length === 0 ? (
-                  <p className="text-xs text-slate-500">Waiting for first ball</p>
+                  <p className="text-xs text-emerald-100/75">Waiting for first ball</p>
                 ) : (
                   <ol className="flex flex-wrap items-center gap-1.5" aria-label="Balls in current over">
                     {currentOverBalls.map((ball) => {
@@ -666,7 +687,7 @@ export function MatchClient() {
             <div
               role="tablist"
               aria-label="Match views"
-              className="flex overflow-x-auto border-b border-slate-200 bg-white px-1 rounded-t-xl"
+              className="glass-tab-bar flex gap-1 overflow-x-auto rounded-full p-1"
             >
               <button
                 ref={(el) => {
@@ -679,7 +700,7 @@ export function MatchClient() {
                 tabIndex={activeTab === 'feed' ? 0 : -1}
                 onClick={() => setActiveTab('feed')}
                 onKeyDown={handleTabKeyDown}
-                className="tab-button min-h-[44px] flex-1 shrink-0 px-2 text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 sm:px-3 sm:text-sm"
+                className="tab-button min-h-[42px] flex-1 shrink-0 px-2.5 text-xs font-semibold whitespace-nowrap sm:px-3 sm:text-sm"
               >
                 Feed
               </button>
@@ -694,7 +715,7 @@ export function MatchClient() {
                 tabIndex={activeTab === 'scorecard' ? 0 : -1}
                 onClick={() => setActiveTab('scorecard')}
                 onKeyDown={handleTabKeyDown}
-                className="tab-button min-h-[44px] flex-1 shrink-0 px-2 text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 sm:px-3 sm:text-sm"
+                className="tab-button min-h-[42px] flex-1 shrink-0 px-2.5 text-xs font-semibold whitespace-nowrap sm:px-3 sm:text-sm"
               >
                 Scorecard
               </button>
@@ -709,7 +730,7 @@ export function MatchClient() {
                 tabIndex={activeTab === 'predictions' ? 0 : -1}
                 onClick={() => setActiveTab('predictions')}
                 onKeyDown={handleTabKeyDown}
-                className="tab-button min-h-[44px] flex-1 shrink-0 px-2 text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 sm:px-3 sm:text-sm"
+                className="tab-button min-h-[42px] flex-1 shrink-0 px-2.5 text-xs font-semibold whitespace-nowrap sm:px-3 sm:text-sm"
               >
                 Predict
               </button>
@@ -724,7 +745,7 @@ export function MatchClient() {
                 tabIndex={activeTab === 'chat' ? 0 : -1}
                 onClick={() => setActiveTab('chat')}
                 onKeyDown={handleTabKeyDown}
-                className="tab-button min-h-[44px] flex-1 shrink-0 px-2 text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 sm:px-3 sm:text-sm"
+                className="tab-button min-h-[42px] flex-1 shrink-0 px-2.5 text-xs font-semibold whitespace-nowrap sm:px-3 sm:text-sm"
               >
                 Chat
               </button>
@@ -739,7 +760,7 @@ export function MatchClient() {
                 tabIndex={activeTab === 'ask' ? 0 : -1}
                 onClick={() => setActiveTab('ask')}
                 onKeyDown={handleTabKeyDown}
-                className="tab-button min-h-[44px] flex-1 shrink-0 px-2 text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 sm:px-3 sm:text-sm"
+                className="tab-button min-h-[42px] flex-1 shrink-0 px-2.5 text-xs font-semibold whitespace-nowrap sm:px-3 sm:text-sm"
               >
                 Ask
               </button>
@@ -753,13 +774,13 @@ export function MatchClient() {
             >
               <SummaryCard summaries={summaries} />
               {feedBalls.length === 0 ? (
-                <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
+                <div className="glass-panel rounded-2xl p-6 text-center text-sm text-emerald-100/85">
                   No balls bowled yet. Live deliveries will appear here as soon as the match begins.
                 </div>
               ) : (
                 <ol
                   aria-label="Ball-by-ball commentary, newest first"
-                  className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white"
+                  className="glass-panel divide-y divide-white/10 overflow-hidden rounded-2xl"
                 >
                   {feedBalls.map((ball) => {
                     const chip = getBallChip(ball);
@@ -769,7 +790,7 @@ export function MatchClient() {
                         className="flex items-start gap-3 px-3 py-3 sm:px-4"
                       >
                         <div className="flex w-11 shrink-0 flex-col items-center gap-1 pt-0.5 tabular-nums">
-                          <span className="text-xs font-semibold text-slate-600">
+                          <span className="text-xs font-semibold text-emerald-200">
                             {ball.over}.{ball.ball}
                           </span>
                           <span
@@ -780,10 +801,10 @@ export function MatchClient() {
                           </span>
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-slate-900">
+                          <p className="text-sm font-medium text-white">
                             {commentaryBySeq[ball.seq]?.line ?? describeBall(ball)}
                           </p>
-                          <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                          <p className="mt-0.5 text-xs text-emerald-100/75 tabular-nums">
                             {ball.battingTeam ? `${ball.battingTeam} · ` : ''}
                             Inn {ball.innings} &middot; {ball.runs}/{ball.wickets} &middot; #{ball.seq}
                             {commentaryBySeq[ball.seq]?.source === 'ai' ? ' · AI' : ''}

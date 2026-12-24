@@ -252,14 +252,14 @@ export function AskPanel({
   return (
     <section
       aria-labelledby="ask-heading"
-      className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+      className="glass-card space-y-4 rounded-2xl p-4 text-emerald-50"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 id="ask-heading" className="text-base font-bold text-slate-900">
+          <h2 id="ask-heading" className="text-base font-bold text-white">
             Ask the match
           </h2>
-          <p className="mt-0.5 text-xs text-slate-600">
+          <p className="mt-0.5 text-xs text-emerald-100/80">
             Every number is calculated straight from stored ball data for the current match cycle.
           </p>
         </div>
@@ -271,7 +271,7 @@ export function AskPanel({
               <button
                 type="button"
                 onClick={handleStopSpeaking}
-                className="min-h-[40px] rounded-lg border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+                className="min-h-[38px] rounded-full border border-rose-300/50 bg-rose-500/25 px-3.5 text-xs font-semibold text-rose-50 hover:bg-rose-500/35"
               >
                 Stop
               </button>
@@ -280,7 +280,7 @@ export function AskPanel({
               type="button"
               aria-pressed={muted}
               onClick={onToggleMute}
-              className="min-h-[40px] rounded-lg border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+              className="glass-btn min-h-[38px] rounded-full px-3.5 text-xs font-semibold"
             >
               {muted ? 'Unmute' : 'Mute'}
             </button>
@@ -290,12 +290,12 @@ export function AskPanel({
 
       {/* Optional live commentary readout toggle (off by default) */}
       {ttsSupported && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-black/20 px-3.5 py-2.5">
           <div>
-            <span id="read-commentary-label" className="block text-xs font-semibold text-slate-800">
+            <span id="read-commentary-label" className="block text-xs font-semibold text-white">
               Read commentary aloud
             </span>
-            <span className="block text-[11px] text-slate-600">
+            <span className="block text-[11px] text-emerald-100/75">
               Speaks only the newest live ball (never a backlog).
             </span>
           </div>
@@ -307,8 +307,8 @@ export function AskPanel({
             onClick={onToggleReadCommentary}
             className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition-colors ${
               readCommentaryAloud
-                ? 'border-emerald-700 bg-emerald-700'
-                : 'border-slate-300 bg-slate-200'
+                ? 'border-emerald-200/70 bg-emerald-400'
+                : 'border-white/25 bg-white/15'
             }`}
           >
             <span
@@ -323,17 +323,17 @@ export function AskPanel({
       )}
 
       {!token ? (
-        <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
+        <p className="rounded-2xl border border-white/10 bg-black/20 p-3 text-xs text-emerald-100">
           <Link
             href="/login"
-            className="font-semibold text-emerald-800 underline hover:text-emerald-950"
+            className="font-semibold text-emerald-300 underline hover:text-white"
           >
             Log in
           </Link>{' '}
           or{' '}
           <Link
             href="/signup"
-            className="font-semibold text-emerald-800 underline hover:text-emerald-950"
+            className="font-semibold text-emerald-300 underline hover:text-white"
           >
             create an account
           </Link>{' '}
@@ -355,7 +355,7 @@ export function AskPanel({
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 disabled={loading}
-                className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400"
+                className="glass-input min-h-[44px] min-w-0 flex-1 rounded-full px-4 text-sm"
               />
               <button
                 type="button"
@@ -363,18 +363,18 @@ export function AskPanel({
                 aria-pressed={isListening}
                 disabled={!sttSupported || loading}
                 onClick={handleMicToggle}
-                className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border px-2.5 text-xs font-bold transition-colors ${
+                className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full px-3 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   isListening
-                    ? 'border-rose-700 bg-rose-600 text-white'
-                    : 'border-slate-300 bg-slate-50 text-slate-800 hover:bg-emerald-50 hover:border-emerald-400'
-                } disabled:cursor-not-allowed disabled:opacity-50`}
+                    ? 'border border-rose-300 bg-rose-500 text-white'
+                    : 'glass-btn'
+                }`}
               >
                 {isListening ? 'Stop' : 'Mic'}
               </button>
               <button
                 type="submit"
                 disabled={loading || question.trim().length === 0}
-                className="min-h-[44px] shrink-0 rounded-lg bg-emerald-800 px-4 text-sm font-bold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-60"
+                className="glass-btn-primary min-h-[44px] shrink-0 rounded-full px-5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {loading ? '...' : 'Ask'}
               </button>
@@ -386,12 +386,12 @@ export function AskPanel({
             <p
               role="status"
               aria-live="polite"
-              className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+              className={`rounded-xl border px-3 py-2 text-xs font-medium ${
                 voiceState === 'listening'
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                  ? 'border-emerald-300/45 bg-emerald-500/20 text-emerald-50'
                   : voiceState === 'denied' || voiceState === 'error'
-                    ? 'border-rose-200 bg-rose-50 text-rose-900'
-                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                    ? 'border-rose-300/45 bg-rose-500/20 text-rose-50'
+                    : 'border-white/15 bg-white/10 text-emerald-100'
               }`}
             >
               {voiceMessage}
@@ -405,7 +405,7 @@ export function AskPanel({
                 type="button"
                 disabled={loading}
                 onClick={() => void submitQuestion(q)}
-                className="min-h-[34px] rounded-full border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:border-emerald-400 hover:bg-emerald-50 disabled:opacity-60"
+                className="glass-btn min-h-[34px] rounded-full px-3 text-xs font-medium disabled:opacity-60"
               >
                 {q}
               </button>
@@ -417,14 +417,14 @@ export function AskPanel({
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900"
+          className="rounded-xl border border-rose-300/45 bg-rose-500/20 px-3 py-2 text-xs font-medium text-rose-50"
         >
           {error}
         </div>
       )}
 
       {history.length === 0 ? (
-        <p className="py-4 text-center text-xs text-slate-500">
+        <p className="py-4 text-center text-xs text-emerald-100/75">
           Ask about score, run rate, top scorer, best bowler, player stats, extras, wickets,
           boundaries, last over, target, or required rate.
         </p>
@@ -433,16 +433,16 @@ export function AskPanel({
           {history.map((item) => (
             <li
               key={item.id}
-              className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm"
+              className="space-y-1.5 rounded-2xl border border-white/15 bg-black/25 p-3.5 text-sm"
             >
-              <p className="text-xs font-semibold text-slate-600">{item.question}</p>
-              <p className="text-slate-900">{item.answer}</p>
+              <p className="text-xs font-semibold text-emerald-200">{item.question}</p>
+              <p className="text-white">{item.answer}</p>
               {ttsSupported && (
                 <button
                   type="button"
                   disabled={muted}
                   onClick={() => readAnswerAloud(item.answer)}
-                  className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-emerald-50 disabled:opacity-50"
+                  className="glass-btn min-h-[34px] rounded-full px-3 text-xs font-semibold disabled:opacity-50"
                 >
                   Read aloud
                 </button>

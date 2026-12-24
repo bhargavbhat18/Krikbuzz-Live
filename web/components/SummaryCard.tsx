@@ -9,20 +9,20 @@ type Props = {
 
 function SummaryItem({ item }: { item: SummaryMessage }) {
   return (
-    <article className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 text-slate-900">
+    <article className="glass-card space-y-2 rounded-2xl p-4 text-emerald-50">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-bold text-emerald-950">
+        <h3 className="text-sm font-bold text-white">
           Match {item.cycle} &middot; Innings {item.innings} Summary
-          <span className="ml-1.5 text-xs font-medium text-emerald-800">
+          <span className="ml-1.5 text-xs font-medium text-emerald-200">
             ({item.battingTeam})
           </span>
         </h3>
-        <span className="inline-flex items-center rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-900 ring-1 ring-emerald-200">
+        <span className="inline-flex items-center rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-emerald-300/40">
           {item.source === 'ai' ? 'AI' : 'Template'}
         </span>
       </div>
-      <p className="text-sm leading-relaxed text-slate-900">{item.summary}</p>
-      <ul className="list-disc space-y-1 pl-5 text-xs text-slate-800 sm:text-sm">
+      <p className="text-sm leading-relaxed text-emerald-50">{item.summary}</p>
+      <ul className="list-disc space-y-1 pl-5 text-xs text-emerald-100/90 sm:text-sm">
         {item.highlights.map((h, idx) => (
           <li key={idx}>{h}</li>
         ))}
@@ -48,7 +48,7 @@ export function SummaryCard({ summaries }: Props) {
             type="button"
             aria-expanded={showAll}
             onClick={() => setShowAll((prev) => !prev)}
-            className="min-h-[36px] rounded-md px-2 text-xs font-semibold text-emerald-900 underline hover:text-emerald-950"
+            className="glass-btn min-h-[36px] rounded-full px-3 text-xs font-semibold text-emerald-100"
           >
             {showAll
               ? 'Hide earlier summaries'

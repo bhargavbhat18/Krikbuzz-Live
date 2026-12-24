@@ -40,11 +40,11 @@ export function AuthForm({ mode }: Props) {
   };
 
   return (
-    <section className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
-      <h1 className="text-2xl font-bold text-slate-900">
+    <section className="glass-card mx-auto w-full max-w-md rounded-3xl p-5 text-emerald-50 sm:p-6">
+      <h1 className="text-2xl font-bold text-white">
         {isSignup ? 'Create your account' : 'Log in to Krikbuzz Live'}
       </h1>
-      <p className="mt-1 text-sm text-slate-600">
+      <p className="mt-1 text-sm text-emerald-100/85">
         {isSignup
           ? 'Sign up as a fan to follow live cricket updates.'
           : 'Welcome back. Enter your email and password to continue.'}
@@ -54,7 +54,7 @@ export function AuthForm({ mode }: Props) {
         {error && (
           <div
             role="alert"
-            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-900"
+            className="rounded-xl border border-rose-300/40 bg-rose-500/20 px-3 py-2.5 text-sm text-rose-50"
           >
             {error}
           </div>
@@ -62,7 +62,7 @@ export function AuthForm({ mode }: Props) {
 
         {isSignup && (
           <div className="space-y-1">
-            <label htmlFor="name" className="block text-sm font-semibold text-slate-800">
+            <label htmlFor="name" className="block text-sm font-semibold text-emerald-100">
               Full name
             </label>
             <input
@@ -75,13 +75,13 @@ export function AuthForm({ mode }: Props) {
               maxLength={100}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400"
+              className="glass-input min-h-[44px] w-full rounded-xl px-3.5 text-base"
             />
           </div>
         )}
 
         <div className="space-y-1">
-          <label htmlFor="email" className="block text-sm font-semibold text-slate-800">
+          <label htmlFor="email" className="block text-sm font-semibold text-emerald-100">
             Email address
           </label>
           <input
@@ -95,16 +95,16 @@ export function AuthForm({ mode }: Props) {
             maxLength={255}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400"
+            className="glass-input min-h-[44px] w-full rounded-xl px-3.5 text-base"
           />
         </div>
 
         <div className="space-y-1">
-          <label htmlFor="password" className="block text-sm font-semibold text-slate-800">
+          <label htmlFor="password" className="block text-sm font-semibold text-emerald-100">
             Password
           </label>
           {isSignup && (
-            <p id="password-hint" className="text-xs text-slate-600">
+            <p id="password-hint" className="text-xs text-emerald-200/80">
               Use at least 8 characters.
             </p>
           )}
@@ -121,13 +121,13 @@ export function AuthForm({ mode }: Props) {
               aria-describedby={isSignup ? 'password-hint' : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400"
+              className="glass-input min-h-[44px] min-w-0 flex-1 rounded-xl px-3.5 text-base"
             />
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-pressed={showPassword}
-              className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+              className="glass-btn min-h-[44px] shrink-0 rounded-xl px-3.5 text-xs font-semibold"
             >
               {showPassword ? 'Hide' : 'Show'}
             </button>
@@ -137,7 +137,7 @@ export function AuthForm({ mode }: Props) {
         <button
           type="submit"
           disabled={submitting}
-          className="min-h-[44px] w-full rounded-lg bg-emerald-800 px-4 text-sm font-bold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-60"
+          className="glass-btn-primary min-h-[46px] w-full rounded-full px-4 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60"
         >
           {submitting
             ? isSignup
@@ -149,18 +149,18 @@ export function AuthForm({ mode }: Props) {
         </button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-600">
+      <p className="mt-5 text-center text-sm text-emerald-100/85">
         {isSignup ? (
           <>
             Already have an account?{' '}
-            <Link href="/login" className="font-semibold text-emerald-800 underline hover:text-emerald-950">
+            <Link href="/login" className="font-semibold text-emerald-300 underline hover:text-white">
               Log in
             </Link>
           </>
         ) : (
           <>
             New to Krikbuzz Live?{' '}
-            <Link href="/signup" className="font-semibold text-emerald-800 underline hover:text-emerald-950">
+            <Link href="/signup" className="font-semibold text-emerald-300 underline hover:text-white">
               Create an account
             </Link>
           </>

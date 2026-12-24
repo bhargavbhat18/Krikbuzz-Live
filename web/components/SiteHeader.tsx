@@ -27,15 +27,15 @@ export function SiteHeader() {
   };
 
   return (
-    <header className="border-b border-emerald-900 bg-emerald-950 text-white">
-      <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-2 px-3 py-2 sm:px-4">
+    <header className="glass-header sticky top-0 z-40 text-white">
+      <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 px-3 py-2 sm:px-5">
         <Link
           href="/"
-          className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-md px-1 text-base font-bold tracking-tight text-white hover:text-emerald-200"
+          className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-full px-1.5 text-base font-bold tracking-tight text-white transition-colors hover:text-emerald-200"
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-emerald-500 text-xs font-black text-emerald-950"
+            className="glass-btn-primary inline-flex h-8 w-8 items-center justify-center rounded-full text-xs font-black"
           >
             K
           </span>
@@ -45,14 +45,14 @@ export function SiteHeader() {
         <nav aria-label="Account" className="flex items-center gap-1.5 sm:gap-2">
           {user ? (
             <>
-              <span className="max-w-[110px] truncate text-xs text-emerald-100 sm:max-w-[160px] sm:text-sm">
+              <span className="max-w-[100px] truncate text-xs font-medium text-emerald-100 sm:max-w-[180px] sm:text-sm">
                 {user.name}
                 {user.role === 'admin' ? ' (Admin)' : ''}
               </span>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="min-h-[44px] rounded-md border border-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-900 sm:text-sm"
+                className="glass-btn min-h-[40px] rounded-full px-3.5 text-xs font-semibold sm:text-sm"
               >
                 Log out
               </button>
@@ -61,13 +61,13 @@ export function SiteHeader() {
             <>
               <Link
                 href="/login"
-                className="inline-flex min-h-[44px] items-center rounded-md px-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-900 hover:text-white sm:px-3 sm:text-sm"
+                className="glass-btn inline-flex min-h-[40px] items-center rounded-full px-3 text-xs font-semibold sm:px-3.5 sm:text-sm"
               >
                 Log in
               </Link>
               <Link
                 href="/signup"
-                className="inline-flex min-h-[44px] items-center rounded-md bg-emerald-500 px-3 text-xs font-bold text-emerald-950 hover:bg-emerald-400 sm:text-sm"
+                className="glass-btn-primary inline-flex min-h-[40px] items-center rounded-full px-3.5 text-xs font-bold sm:px-4 sm:text-sm"
               >
                 Sign up
               </Link>

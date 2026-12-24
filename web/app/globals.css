@@ -1,12 +1,23 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
+}
+
+html,
+body {
+  min-height: 100%;
 }
 
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: #032118;
+  background-image:
+    radial-gradient(ellipse 90% 55% at 50% -12%, rgba(52, 211, 153, 0.28), transparent 62%),
+    radial-gradient(ellipse 65% 45% at 92% 95%, rgba(16, 185, 129, 0.16), transparent 65%),
+    radial-gradient(ellipse 55% 42% at 8% 78%, rgba(4, 120, 87, 0.28), transparent 62%),
+    linear-gradient(170deg, #073829 0%, #04241b 48%, #02140f 100%);
+  background-attachment: fixed;
+  color: #f0fdf4;
   font-family:
     system-ui,
     -apple-system,
@@ -19,21 +30,290 @@ body {
 }
 
 :where(a, button, input, [tabindex="0"]):focus-visible {
-  outline: 3px solid #0284c7;
+  outline: 3px solid #38bdf8;
   outline-offset: 2px;
+}
+
+/* Primary frosted liquid-glass cards (with solid translucent fallback). */
+.glass-card {
+  background: rgba(6, 40, 30, 0.9);
+  border: 1px solid rgba(167, 243, 208, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04),
+    0 18px 40px -20px rgba(0, 0, 0, 0.65);
+}
+
+.glass-hero {
+  background: linear-gradient(155deg, rgba(6, 62, 46, 0.94) 0%, rgba(4, 34, 26, 0.96) 100%);
+  border: 1px solid rgba(167, 243, 208, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 24px 48px -22px rgba(0, 0, 0, 0.72);
+}
+
+/* Lighter surface for scrollable lists/tables to avoid heavy blur jank on phones. */
+.glass-panel {
+  background: rgba(4, 32, 24, 0.86);
+  border: 1px solid rgba(167, 243, 208, 0.18);
+  box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.55);
+}
+
+.glass-header {
+  background: rgba(4, 34, 25, 0.92);
+  border-bottom: 1px solid rgba(167, 243, 208, 0.18);
+  box-shadow: 0 8px 24px -18px rgba(0, 0, 0, 0.7);
+}
+
+.glass-tab-bar {
+  background: rgba(4, 32, 24, 0.88);
+  border: 1px solid rgba(167, 243, 208, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 10px 24px -16px rgba(0, 0, 0, 0.55);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-card {
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.11) 0%,
+      rgba(16, 185, 129, 0.06) 52%,
+      rgba(5, 36, 27, 0.52) 100%
+    );
+    -webkit-backdrop-filter: blur(16px) saturate(145%);
+    backdrop-filter: blur(16px) saturate(145%);
+  }
+
+  .glass-hero {
+    background: linear-gradient(
+      150deg,
+      rgba(255, 255, 255, 0.15) 0%,
+      rgba(16, 185, 129, 0.12) 48%,
+      rgba(4, 33, 25, 0.64) 100%
+    );
+    -webkit-backdrop-filter: blur(20px) saturate(155%);
+    backdrop-filter: blur(20px) saturate(155%);
+  }
+
+  .glass-header {
+    background: rgba(4, 34, 25, 0.7);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
+  }
+
+  .glass-tab-bar {
+    background: rgba(255, 255, 255, 0.08);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
+  }
+}
+
+.glass-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(167, 243, 208, 0.24);
+  color: #f0fdf4;
+  transition: background-color 180ms ease, border-color 180ms ease, transform 160ms ease;
+}
+
+.glass-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(167, 243, 208, 0.42);
+}
+
+.glass-btn-primary {
+  background: linear-gradient(135deg, #34d399 0%, #10b981 100%);
+  border: 1px solid rgba(209, 250, 229, 0.55);
+  color: #022c22;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 8px 20px -10px rgba(16, 185, 129, 0.75);
+  transition: filter 180ms ease, transform 160ms ease;
+}
+
+.glass-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.glass-input {
+  background: rgba(2, 22, 16, 0.65);
+  border: 1px solid rgba(167, 243, 208, 0.26);
+  color: #f0fdf4;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.glass-input::placeholder {
+  color: rgba(209, 250, 229, 0.58);
+}
+
+.glass-input:focus {
+  border-color: #34d399;
+  background: rgba(2, 26, 19, 0.8);
 }
 
 .tab-button {
   position: relative;
+  border-radius: 9999px;
+  color: #d1fae5;
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+
+.tab-button:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .tab-button[aria-selected="true"] {
-  color: #065f46;
+  color: #022c22;
+  background: linear-gradient(135deg, rgba(167, 243, 208, 0.96) 0%, rgba(52, 211, 153, 0.94) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 6px 16px -8px rgba(16, 185, 129, 0.8);
 }
 
-.tab-button[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0 0;
-  border-block-end: 3px solid #059669;
+/* Full-screen wicket celebration overlay (smooth, no flashing). */
+.wicket-overlay {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(225, 29, 72, 0.34), transparent 55%),
+    rgba(2, 20, 15, 0.84);
+  animation: wicketFadeIn 240ms ease-out forwards;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .wicket-overlay {
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+}
+
+.wicket-card {
+  animation: wicketCardPop 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.stump-left {
+  transform-origin: 78px 132px;
+  animation: stumpLeftHit 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.stump-middle {
+  transform-origin: 110px 132px;
+  animation: stumpMiddleHit 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.stump-right {
+  transform-origin: 142px 132px;
+  animation: stumpRightHit 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.bail-left {
+  transform-origin: 90px 42px;
+  animation: bailLeftFly 760ms cubic-bezier(0.16, 0.84, 0.28, 1) forwards;
+}
+
+.bail-right {
+  transform-origin: 130px 42px;
+  animation: bailRightFly 760ms cubic-bezier(0.16, 0.84, 0.28, 1) forwards;
+}
+
+@keyframes wicketFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wicketCardPop {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes stumpLeftHit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(-11deg) translateX(-4px);
+  }
+}
+
+@keyframes stumpMiddleHit {
+  0% {
+    transform: translateY(0) rotate(0deg);
+  }
+  100% {
+    transform: translateY(-4px) rotate(4deg);
+  }
+}
+
+@keyframes stumpRightHit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(12deg) translateX(5px);
+  }
+}
+
+@keyframes bailLeftFly {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-34px, -28px) rotate(-145deg);
+    opacity: 0.92;
+  }
+}
+
+@keyframes bailRightFly {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(38px, -32px) rotate(160deg);
+    opacity: 0.92;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .wicket-overlay,
+  .wicket-card,
+  .stump-left,
+  .stump-middle,
+  .stump-right,
+  .bail-left,
+  .bail-right {
+    animation: none !important;
+  }
+
+  .stump-left {
+    transform: rotate(-10deg) translateX(-3px);
+  }
+  .stump-right {
+    transform: rotate(10deg) translateX(3px);
+  }
+  .bail-left {
+    transform: translate(-22px, -18px) rotate(-28deg);
+  }
+  .bail-right {
+    transform: translate(24px, -20px) rotate(32deg);
+  }
 }

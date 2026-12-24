@@ -157,7 +157,7 @@ export type LiveMatchConnectionOptions = {
   matchId: string;
   onState: (snapshot: LiveFeedSnapshot) => void;
   onAnnouncement?: (message: string) => void;
-  onNewBalls?: (balls: Ball[]) => void;
+  onNewBalls?: (balls: Ball[], meta?: { isReplay: boolean }) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onCommentary?: (message: CommentaryMessage) => void;
   onSummary?: (message: SummaryMessage) => void;
@@ -435,7 +435,7 @@ export class LiveMatchConnection {
       }
 
       this.emit();
-      this.opts.onNewBalls?.(merged.added);
+      this.opts.onNewBalls?.(merged.added, { isReplay: this.inCatchup });
 
       for (const addedBall of merged.added) {
         const announcement = getAnnouncementForBall(addedBall);
