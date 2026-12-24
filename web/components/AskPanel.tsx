@@ -109,17 +109,21 @@ export function AskPanel({
   }, [isActive, stopListening, handleStopSpeaking]);
 
   useEffect(() => {
+    const cancelAll = () => {
+      stopListening();
+      handleStopSpeaking();
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        stopListening();
-        handleStopSpeaking();
+        cancelAll();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', cancelAll);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      stopListening();
-      handleStopSpeaking();
+      window.removeEventListener('pagehide', cancelAll);
+      cancelAll();
     };
   }, [stopListening, handleStopSpeaking]);
 
@@ -129,6 +133,7 @@ export function AskPanel({
       speakText(answer, {
         muted: mutedRef.current,
         lang: 'en-IN',
+        shouldSpeak: () => !mutedRef.current,
         onStart: () => onSpeakingChange(true),
         onEnd: () => onSpeakingChange(false),
         onError: () => onSpeakingChange(false),

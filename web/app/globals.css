@@ -195,9 +195,14 @@ body {
   animation: stumpLeftHit 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.stump-middle {
+.stump-middle-base {
   transform-origin: 110px 132px;
-  animation: stumpMiddleHit 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: stumpMiddleBaseHit 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.stump-middle-top {
+  transform-origin: 110px 70px;
+  animation: stumpMiddleTopFly 680ms cubic-bezier(0.16, 0.84, 0.28, 1) forwards;
 }
 
 .stump-right {
@@ -244,12 +249,23 @@ body {
   }
 }
 
-@keyframes stumpMiddleHit {
+@keyframes stumpMiddleBaseHit {
   0% {
-    transform: translateY(0) rotate(0deg);
+    transform: rotate(0deg);
   }
   100% {
-    transform: translateY(-4px) rotate(4deg);
+    transform: rotate(-4deg);
+  }
+}
+
+@keyframes stumpMiddleTopFly {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(14px, -24px) rotate(48deg);
+    opacity: 0.96;
   }
 }
 
@@ -297,7 +313,8 @@ body {
   .wicket-overlay,
   .wicket-card,
   .stump-left,
-  .stump-middle,
+  .stump-middle-base,
+  .stump-middle-top,
   .stump-right,
   .bail-left,
   .bail-right {
@@ -306,6 +323,9 @@ body {
 
   .stump-left {
     transform: rotate(-10deg) translateX(-3px);
+  }
+  .stump-middle-top {
+    transform: translate(10px, -14px) rotate(32deg);
   }
   .stump-right {
     transform: rotate(10deg) translateX(3px);

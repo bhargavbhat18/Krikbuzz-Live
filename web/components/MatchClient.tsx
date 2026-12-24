@@ -15,7 +15,12 @@ import {
 } from '@/lib/liveFeed';
 import { fetchLeaderboard, fetchPredictions } from '@/lib/predictions';
 import { fetchSummaries, mergeSummaries } from '@/lib/summaries';
-import { LatestLineSpeaker, speakText, stopSpeaking } from '@/lib/voice';
+import {
+  LatestLineSpeaker,
+  persistReadCommentaryPref,
+  speakText,
+  stopSpeaking,
+} from '@/lib/voice';
 import { WicketOverlayTracker, type WicketOverlayData } from '@/lib/wicketOverlay';
 import type {
   Ball,
@@ -157,6 +162,8 @@ export function MatchClient() {
   const [wicketOverlay, setWicketOverlay] = useState<WicketOverlayData | null>(null);
   const maxCommentarySeqRef = useRef(0);
   const latestBallSeqRef = useRef(0);
+  const mutedRef = useRef(false);
+  const readCommentaryRef = useRef(false);
   const speakerRef = useRef<LatestLineSpeaker | null>(null);
   const wicketTrackerRef = useRef<WicketOverlayTracker | null>(null);
   if (!wicketTrackerRef.current) {
@@ -165,19 +172,52 @@ export function MatchClient() {
 
   if (!speakerRef.current) {
     speakerRef.current = new LatestLineSpeaker({
-      speak: (line) =>
+      canSpeak: () => readCommentaryRef.current && !mutedRef.current,
+      speak: (line) => {
+        if (!readCommentaryRef.current || mutedRef.current) {
+          stopSpeaking();
+          setSpeaking(false);
+          return;
+        }
         speakText(line, {
           lang: 'en-IN',
+          shouldSpeak: () => readCommentaryRef.current && !mutedRef.current,
           onStart: () => setSpeaking(true),
           onEnd: () => setSpeaking(false),
           onError: () => setSpeaking(false),
-        }),
+        });
+      },
       stop: () => {
         stopSpeaking();
         setSpeaking(false);
       },
     });
   }
+
+  // Always start OFF on mount/reload and cancel any leftover speech on hide, pagehide (iOS Safari), or unmount.
+  useEffect(() => {
+    readCommentaryRef.current = false;
+    persistReadCommentaryPref(false);
+    speakerRef.current?.setEnabled(false);
+
+    const cancelAllSpeech = () => {
+      stopSpeaking();
+      setSpeaking(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        cancelAllSpeech();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', cancelAllSpeech);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', cancelAllSpeech);
+      readCommentaryRef.current = false;
+      speakerRef.current?.dispose();
+    };
+  }, []);
 
   const loadSummaries = useCallback(async () => {
     try {
@@ -356,9 +396,15 @@ export function MatchClient() {
           maxCommentarySeqRef.current = commentary.seq;
         }
         setCommentaryBySeq((prev) => ({ ...prev, [commentary.seq]: commentary }));
-        // Never speak older backlog/replayed commentary lines; speak only the newest ball.
-        if (commentary.seq >= latestBallSeqRef.current) {
+        // Never speak while off/muted or for older backlog/replayed commentary lines.
+        if (
+          readCommentaryRef.current &&
+          !mutedRef.current &&
+          commentary.seq >= latestBallSeqRef.current
+        ) {
           speakerRef.current?.handleLiveCommentary(commentary);
+        } else {
+          speakerRef.current?.syncBaselineSeq(commentary.seq);
         }
       },
       onSummary: (summary) => {
@@ -877,19 +923,26 @@ export function MatchClient() {
                 isActive={activeTab === 'ask'}
                 muted={muted}
                 onToggleMute={() => {
-                  setMuted((prev) => {
-                    const next = !prev;
-                    speakerRef.current?.setMuted(next);
-                    return next;
-                  });
+                  const next = !mutedRef.current;
+                  mutedRef.current = next;
+                  setMuted(next);
+                  speakerRef.current?.setMuted(next);
+                  if (next) {
+                    stopSpeaking();
+                    setSpeaking(false);
+                  }
                 }}
                 readCommentaryAloud={readCommentaryAloud}
                 onToggleReadCommentary={() => {
-                  setReadCommentaryAloud((prev) => {
-                    const next = !prev;
-                    speakerRef.current?.setEnabled(next, maxCommentarySeqRef.current);
-                    return next;
-                  });
+                  const next = !readCommentaryRef.current;
+                  readCommentaryRef.current = next;
+                  persistReadCommentaryPref(next);
+                  setReadCommentaryAloud(next);
+                  speakerRef.current?.setEnabled(next, maxCommentarySeqRef.current);
+                  if (!next) {
+                    stopSpeaking();
+                    setSpeaking(false);
+                  }
                 }}
                 speaking={speaking}
                 onSpeakingChange={setSpeaking}

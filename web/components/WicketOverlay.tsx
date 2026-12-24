@@ -73,14 +73,18 @@ export function WicketOverlay({ data, onClose }: Props) {
               />
             </g>
 
-            {/* Middle stump */}
-            <g className="stump-middle">
-              <rect
-                x="104"
-                y="46"
-                width="12"
-                height="86"
-                rx="6"
+            {/* Middle stump (broken/snapped into lower + flying upper piece) */}
+            <g className="stump-middle-base">
+              <path
+                d="M104 92 L110 85 L116 90 L116 126 A6 6 0 0 1 104 126 Z"
+                fill="url(#stumpWood)"
+                stroke="#fde68a"
+                strokeWidth="1.2"
+              />
+            </g>
+            <g className="stump-middle-top">
+              <path
+                d="M104 52 A6 6 0 0 1 116 52 L116 86 L110 81 L104 88 Z"
                 fill="url(#stumpWood)"
                 stroke="#fde68a"
                 strokeWidth="1.2"

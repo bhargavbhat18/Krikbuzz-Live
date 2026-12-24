@@ -6,6 +6,9 @@ import {
   isSpeechSynthesisSupported,
   LatestLineSpeaker,
   mapRecognitionError,
+  speakText,
+  stopSpeaking,
+  type SpeechUtteranceLike,
 } from './voice.ts';
 import type { CommentaryMessage } from './types.ts';
 
@@ -98,4 +101,145 @@ test('LatestLineSpeaker is off by default, never speaks backlog, respects mute, 
   const stopsBefore = stops;
   speaker.setEnabled(false);
   assert.ok(stops > stopsBefore);
+});
+
+test('speakText and stopSpeaking cancel immediately, ignore stale callbacks, and handle iOS Safari pending queue', async () => {
+  class FakeUtterance implements SpeechUtteranceLike {
+    text: string;
+    lang = '';
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+
+  let cancels = 0;
+  const spoken: FakeUtterance[] = [];
+  let speakingEvents = 0;
+  let endEvents = 0;
+
+  const synth = {
+    speaking: false,
+    pending: false,
+    cancel: () => {
+      cancels += 1;
+      synth.speaking = false;
+      synth.pending = false;
+    },
+    speak: (u: FakeUtterance) => {
+      synth.speaking = true;
+      spoken.push(u);
+    },
+  };
+
+  // Start speaking immediately when idle.
+  const ok1 = speakText('First ball', {
+    synth,
+    UtteranceCtor: FakeUtterance,
+    onStart: () => {
+      speakingEvents += 1;
+    },
+    onEnd: () => {
+      endEvents += 1;
+    },
+  });
+  assert.equal(ok1, true);
+  assert.equal(spoken.length, 1);
+  const firstUtterance = spoken[0];
+  const savedStaleOnStart = firstUtterance.onstart;
+  const savedStaleOnEnd = firstUtterance.onend;
+
+  // Immediate stopSpeaking cancels synth and detaches handlers.
+  const cancelsBeforeStop = cancels;
+  stopSpeaking(synth);
+  assert.ok(cancels > cancelsBeforeStop);
+  assert.equal(firstUtterance.onstart, null);
+  assert.equal(firstUtterance.onend, null);
+
+  // Even if browser still fires a saved stale callback, it is ignored.
+  savedStaleOnStart?.();
+  savedStaleOnEnd?.();
+  assert.equal(speakingEvents, 0);
+  assert.equal(endEvents, 0);
+
+  // Simulate iOS Safari busy queue: cancel before defer timer fires -> speak() must NOT run!
+  synth.speaking = true;
+  synth.pending = true;
+  speakText('Should not speak after cancel', {
+    synth,
+    UtteranceCtor: FakeUtterance,
+    iosDeferMs: 30,
+  });
+  stopSpeaking(synth);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(spoken.length, 1, 'cancelled deferred utterance must never be spoken');
+
+  // When shouldSpeak() returns false, speakText refuses immediately without touching speak().
+  let allow = false;
+  const blocked = speakText('Blocked while off', {
+    synth,
+    UtteranceCtor: FakeUtterance,
+    shouldSpeak: () => allow,
+  });
+  assert.equal(blocked, false);
+  assert.equal(spoken.length, 1);
+});
+
+test('LatestLineSpeaker blocks speech when canSpeak() returns false and stays off after dispose/reload', () => {
+  const spoken: string[] = [];
+  let stops = 0;
+  let allow = true;
+
+  const speaker = new LatestLineSpeaker({
+    canSpeak: () => allow,
+    speak: (text) => spoken.push(text),
+    stop: () => {
+      stops += 1;
+    },
+  });
+
+  speaker.setEnabled(true);
+  assert.equal(speaker.handleLiveCommentary(makeCommentary(1, 'Line 1')), true);
+  assert.deepEqual(spoken, ['Line 1']);
+
+  // External stale-state guard blocks speaking even if enabled flag were true.
+  allow = false;
+  assert.equal(speaker.handleLiveCommentary(makeCommentary(2, 'Line 2 blocked')), false);
+  assert.deepEqual(spoken, ['Line 1']);
+
+  // Re-allowing does NOT speak missed line 2.
+  allow = true;
+  assert.equal(speaker.handleLiveCommentary(makeCommentary(2, 'Line 2 replay')), false);
+
+  // Dispose disables and cancels.
+  const stopsBefore = stops;
+  speaker.dispose();
+  assert.equal(speaker.isEnabled(), false);
+  assert.ok(stops > stopsBefore);
+  assert.equal(speaker.handleLiveCommentary(makeCommentary(3, 'Line 3 after dispose')), false);
+
+  // Simulated reload: brand-new instance starts OFF.
+  const reloaded = new LatestLineSpeaker({ speak: (t) => spoken.push(t), stop: () => {} });
+  assert.equal(reloaded.isEnabled(), false);
+  assert.equal(reloaded.handleLiveCommentary(makeCommentary(4, 'Line 4 after reload')), false);
+  assert.deepEqual(spoken, ['Line 1']);
+});
+
+test('stopSpeaking issues a follow-up cancel if iOS Safari leaves speech stuck in pending/speaking', async () => {
+  let cancels = 0;
+  const stickySynth = {
+    speaking: true,
+    pending: true,
+    cancel: () => {
+      cancels += 1;
+    },
+    speak: () => {},
+  };
+
+  stopSpeaking(stickySynth);
+  assert.equal(cancels, 1);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(cancels, 2, 'follow-up cancel must fire on sticky iOS Safari speech queue');
 });
