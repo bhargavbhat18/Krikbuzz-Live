@@ -193,7 +193,7 @@ Latest run against `wss://krikbuzz-live-hcnu.onrender.com/ws` with `node server/
 - **Integrity across all 50 clients:** **`0` missed, `0` repeated, `0` out of order**.
 - **HTTP probe reference:** `/api/health` `minRTT = 90.4 ms`, HTTP `Date` clock offset `-858 ms` (`±500 ms` resolution).
 - **Verdict:** **`PASS`** (`max = 758.52 ms <= 1000 ms`).
-- **Live commentary share (60 new balls, `seq 8314..8373`, `132s`):** `0` AI (`0%`), `60` template (`100%`) while Groq's 100 RPD free tier / commentary reserve (`COMMENTARY_AI_RPD=30`) was exhausted or reserved for Ask and chat moderation.
+- **Live AI commentary share (Gemini Flash-Lite, 1 batched request per over, visible fan connected):** Reached **`23/30` balls (`76.7%`)** in the latest live test (`seq 14815..14844`, `66s`) after raising `maxOutputTokens` to `1024` and timeout to `10s` — up from **`33/60` (`55.0%`)** before the fix (`seq 14525..14584`, `130s`). Templates fill the rest, and free-tier limits apply. (Earlier single-provider Groq-only test before adding Gemini was `0/60`.)
 - **What was not measured:** **Server-to-client delay from ball creation was not measured** because ball messages do not include a server creation timestamp (and the message contract was kept unchanged). All 50 clients ran from one laptop on one network path.
 
 ## What breaks first at 100,000 fans (and how to fix it)
