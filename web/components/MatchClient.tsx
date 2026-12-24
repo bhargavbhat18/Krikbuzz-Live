@@ -14,6 +14,11 @@ import {
   type LiveFeedSnapshot,
 } from '@/lib/liveFeed';
 import { fetchLeaderboard, fetchPredictions } from '@/lib/predictions';
+import {
+  formatLastUpdated,
+  loadScorecardSnapshot,
+  saveScorecardSnapshot,
+} from '@/lib/offlineScorecard';
 import { fetchSummaries, mergeSummaries } from '@/lib/summaries';
 import {
   LatestLineSpeaker,
@@ -141,6 +146,7 @@ export function MatchClient() {
   const [activeTab, setActiveTab] = useState<TabKey>('feed');
 
   const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
+  const [scorecardUpdatedAt, setScorecardUpdatedAt] = useState<number | null>(null);
   const [scorecardLoading, setScorecardLoading] = useState(true);
   const [scorecardError, setScorecardError] = useState<string | null>(null);
 
@@ -293,6 +299,21 @@ export function MatchClient() {
     [matchId],
   );
 
+  // Hydrate saved offline scorecard immediately and register service worker for app shell caching.
+  useEffect(() => {
+    const cached = loadScorecardSnapshot(matchId);
+    if (cached) {
+      setScorecard((prev) => prev ?? cached.scorecard);
+      setScorecardUpdatedAt((prev) => prev ?? cached.savedAt);
+      setScorecardLoading(false);
+    }
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        // Offline caching is progressive enhancement only.
+      });
+    }
+  }, [matchId]);
+
   const loadScorecard = useCallback(async () => {
     setScorecardLoading((prev) => prev || scorecard === null);
     try {
@@ -303,7 +324,9 @@ export function MatchClient() {
         throw new Error(`Status ${res.status}`);
       }
       const data = (await res.json()) as MatchScorecard;
+      const savedAt = saveScorecardSnapshot(matchId, data);
       setScorecard(data);
+      setScorecardUpdatedAt(savedAt);
       setScorecardError(null);
     } catch (err) {
       setScorecardError(err instanceof Error ? err.message : 'Network error');
@@ -322,7 +345,9 @@ export function MatchClient() {
           return res.json() as Promise<MatchScorecard>;
         })
         .then((data) => {
+          const savedAt = saveScorecardSnapshot(matchId, data);
           setScorecard(data);
+          setScorecardUpdatedAt(savedAt);
           setScorecardError(null);
           setScorecardLoading(false);
         })
@@ -537,24 +562,52 @@ export function MatchClient() {
         </section>
       )}
 
-      {/* Initial load error state */}
+      {/* Initial load error state (or cached offline scorecard) */}
       {snapshot.phase === 'error' && (
-        <section
-          role="alert"
-          className="glass-card space-y-3 rounded-3xl border-rose-300/40 p-5 text-rose-50"
-        >
-          <h1 className="text-xl font-bold">Could not load live match</h1>
-          <p className="text-sm text-rose-100">
-            {snapshot.error ?? 'Check that the server is running and try again.'}
-          </p>
-          <button
-            type="button"
-            onClick={handleRetry}
-            className="min-h-[44px] rounded-full bg-rose-500 px-5 text-sm font-bold text-white transition-colors hover:bg-rose-400"
-          >
-            Retry
-          </button>
-        </section>
+        <div className="space-y-4">
+          {scorecard && scorecardUpdatedAt !== null ? (
+            <>
+              <div
+                role="status"
+                className="glass-card flex items-center justify-between gap-2 rounded-2xl border-amber-300/40 px-4 py-3 text-sm font-medium text-amber-100"
+              >
+                <span>Offline, last updated {formatLastUpdated(scorecardUpdatedAt)}</span>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  className="glass-btn-primary min-h-[38px] shrink-0 rounded-full px-4 text-xs font-bold"
+                >
+                  Retry
+                </button>
+              </div>
+              <ScorecardView
+                scorecard={scorecard}
+                loading={false}
+                error={null}
+                isOffline={false}
+                lastUpdatedAt={scorecardUpdatedAt}
+                onRetry={handleRetry}
+              />
+            </>
+          ) : (
+            <section
+              role="alert"
+              className="glass-card space-y-3 rounded-3xl border-rose-300/40 p-5 text-rose-50"
+            >
+              <h1 className="text-xl font-bold">Could not load live match</h1>
+              <p className="text-sm text-rose-100">
+                {snapshot.error ?? 'Check that the server is running and try again.'}
+              </p>
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="min-h-[44px] rounded-full bg-rose-500 px-5 text-sm font-bold text-white transition-colors hover:bg-rose-400"
+              >
+                Retry
+              </button>
+            </section>
+          )}
+        </div>
       )}
 
       {/* Ready state (empty or populated) */}
@@ -872,6 +925,11 @@ export function MatchClient() {
                 scorecard={scorecard}
                 loading={scorecardLoading}
                 error={scorecardError}
+                isOffline={
+                  snapshot.connectionStatus === 'offline' ||
+                  (Boolean(scorecardError) && scorecard !== null)
+                }
+                lastUpdatedAt={scorecardUpdatedAt}
                 onRetry={loadScorecard}
               />
             </div>

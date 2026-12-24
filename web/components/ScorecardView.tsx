@@ -1,11 +1,14 @@
 'use client';
 
+import { formatLastUpdated } from '@/lib/offlineScorecard';
 import type { InningsScorecard, MatchScorecard } from '@/lib/types';
 
 type Props = {
   scorecard: MatchScorecard | null;
   loading: boolean;
   error: string | null;
+  isOffline?: boolean;
+  lastUpdatedAt?: number | null;
   onRetry: () => void;
 };
 
@@ -202,7 +205,14 @@ function InningsCard({ inn }: { inn: InningsScorecard }) {
   );
 }
 
-export function ScorecardView({ scorecard, loading, error, onRetry }: Props) {
+export function ScorecardView({
+  scorecard,
+  loading,
+  error,
+  isOffline = false,
+  lastUpdatedAt = null,
+  onRetry,
+}: Props) {
   if (loading && !scorecard) {
     return (
       <div className="glass-panel space-y-3 rounded-2xl p-4">
@@ -242,7 +252,22 @@ export function ScorecardView({ scorecard, loading, error, onRetry }: Props) {
 
   return (
     <div className="space-y-4">
-      {error && (
+      {isOffline && lastUpdatedAt !== null && (
+        <div
+          role="status"
+          className="glass-card flex items-center justify-between gap-2 rounded-2xl border-amber-300/40 px-3.5 py-2.5 text-xs font-medium text-amber-100 sm:text-sm"
+        >
+          <span>Offline, last updated {formatLastUpdated(lastUpdatedAt)}</span>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="glass-btn-primary min-h-[34px] shrink-0 rounded-full px-3 text-xs font-bold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {error && !isOffline && (
         <div
           role="alert"
           className="flex items-center justify-between gap-2 rounded-2xl border border-amber-300/35 bg-amber-500/20 px-3 py-2 text-xs text-amber-50"
