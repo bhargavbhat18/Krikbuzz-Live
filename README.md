@@ -4,7 +4,7 @@ A live T20 cricket scoreboard, prediction game, fan chat, and match Q&A app buil
 
 ## Live links
 
-- **Web app:** https://web-blush-gamma-77.vercel.app
+- **Web app:** https://web-blush-gamma-77.vercel.app *(returned `HTTP 404 DEPLOYMENT_NOT_FOUND` on last check — confirm active URL in Vercel)*
 - **API:** https://krikbuzz-live-hcnu.onrender.com
 - **Health check:** https://krikbuzz-live-hcnu.onrender.com/api/health
 - **WebSocket:** `wss://krikbuzz-live-hcnu.onrender.com/ws`
@@ -22,6 +22,7 @@ A live T20 cricket scoreboard, prediction game, fan chat, and match Q&A app buil
 - **AI innings summary:** When an innings ends, generates a short summary with exactly 3 highlights from code-computed facts (never blocking the live feed), fact-checked with template fallback, saved once per `(match_id, cycle, innings)`, returned at `GET /api/matches/:id/summaries`, and broadcast as `type: "summary"`.
 - **Ask the match (with voice):** `POST /api/matches/:id/ask` answers factual questions about the current match cycle using stored balls only. The AI only picks a query type and optional player/innings; code calculates every number. If the AI provider is unavailable or rate-limited, clear standard questions and obvious unsupported questions fall back to deterministic keyword matching using the same calculated answers (ambiguous questions still return `503`). The `Ask` tab also supports `en-IN` voice input (`SpeechRecognition`), spoken answers (`speechSynthesis` with Stop/Mute), and an off-by-default "Read commentary aloud" switch that speaks only new live lines (never backlog).
 - **Wicket push notifications:** Opt-in Web Push alerts via a service worker (`web/public/sw.js`) and VAPID keys in environment variables. Subscriptions are stored in PostgreSQL, expired (`404`/`410`) endpoints are deleted automatically, and push sending runs after ball broadcast so it never delays the live feed. On iPhone/iPad, the UI explains that the app must be added to the Home Screen first (`Share → Add to Home Screen`).
+- **Offline scorecard & liquid glass UI (`web/`):** The service worker caches the app shell (`/`, `/manifest.webmanifest`, static `/_next/static/*` assets) and public read-only `GET /api/matches/:id/scorecard` responses, while never caching `POST` requests, `Authorization` headers, `/api/auth/*`, or tokens. The last scorecard snapshot is also stored in `localStorage` and shown offline with `"Offline, last updated <time>"`. Built with a deep-green liquid glass theme (with `-webkit-backdrop-filter` and solid fallbacks, no heavy blur on scrolling lists), a full-screen broken-stumps and flying-bails SVG wicket overlay (3s / tap / `Escape`, reduced-motion safe, live wickets only), and immediate `speechSynthesis.cancel()` handling on Mute/off/tab-hide/reload.
 - **Optional multi-instance mode (Redis):** When `REDIS_URL` is set, instances share `ball`, `chat`, `commentary`, and `summary` events over Redis pub/sub, elect a single simulator leader via a TTL lease with safe failover, and share sliding-window rate limits for chat and ask. When `REDIS_URL` is unset, the server runs unchanged as a single instance.
 - **Mobile-first UI (`web/`):** Built for 360px phones first, with semantic HTML, keyboard-accessible tabs (`Feed`, `Scorecard`, `Predict`, `Chat`, `Ask`), visible focus outlines, loading/empty/error states with Retry, and a polite screen-reader announcement for wickets and boundaries only.
 
@@ -174,15 +175,17 @@ Simplifications: no free hits after no-balls, no run-outs/stumpings/hit-wickets 
 
 ## Live load test results
 
-Run against `wss://krikbuzz-live-hcnu.onrender.com/ws` with `node server/load-test.mjs wss://krikbuzz-live-hcnu.onrender.com/ws 50`:
+Latest run against `wss://krikbuzz-live-hcnu.onrender.com/ws` with `node server/load-test.mjs wss://krikbuzz-live-hcnu.onrender.com/ws 50` (2026-12-24):
 
-- **Clients:** `50/50` connected strictly after `seq=3414` (history excluded).
-- **New live balls observed:** `13` (`3415..3427`).
-- **First-to-last client fan-out spread (all 50 clients, 5 balls):** median `19.94 ms`, p95/max **`120.11 ms`**.
-- **During reconnect window (40 continuous clients, 8 balls):** median `17.76 ms`, max `21.72 ms`.
-- **Reconnect check:** `10` clients disconnected for `10s` at `seq=3419`, reconnected in `473.5 ms`, recovered `8` missed balls each.
+- **Clients:** `50/50` connected strictly after `seq=8277` (history excluded).
+- **New live balls observed:** `13` (`8278..8290`).
+- **First-to-last client fan-out spread (all 50 clients, 5 balls):** median `35.91 ms`, p95/max **`758.52 ms`**.
+- **During reconnect window (40 continuous clients, 8 balls):** median `66.10 ms`, max `433.26 ms`.
+- **Reconnect check:** `10` clients disconnected for `10s` at `seq=8282`, reconnected in `1625.8 ms`, recovered `8` missed balls each.
 - **Integrity across all 50 clients:** **`0` missed, `0` repeated, `0` out of order**.
-- **HTTP probe reference:** `/api/health` `minRTT = 81.8 ms`, HTTP `Date` clock offset `-888 ms` (`±500 ms` resolution).
+- **HTTP probe reference:** `/api/health` `minRTT = 90.4 ms`, HTTP `Date` clock offset `-858 ms` (`±500 ms` resolution).
+- **Verdict:** **`PASS`** (`max = 758.52 ms <= 1000 ms`).
+- **Live commentary share (60 new balls, `seq 8314..8373`, `132s`):** `0` AI (`0%`), `60` template (`100%`) while Groq's 100 RPD free tier / commentary reserve (`COMMENTARY_AI_RPD=30`) was exhausted or reserved for Ask and chat moderation.
 - **What was not measured:** **Server-to-client delay from ball creation was not measured** because ball messages do not include a server creation timestamp (and the message contract was kept unchanged). All 50 clients ran from one laptop on one network path.
 
 ## What breaks first at 100,000 fans (and how to fix it)
