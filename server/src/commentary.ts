@@ -362,10 +362,16 @@ const batchResponseSchema = z.object({
 
 const BATCH_COMMENTARY_SYSTEM_PROMPT = [
   'You are a crisp live cricket commentator.',
-  'Given a JSON array of deliveries ("balls"), write exactly ONE short commentary sentence (max 22 words) for EACH delivery.',
+  'Given a JSON array of deliveries ("balls"), write exactly ONE short commentary sentence (max 16 words) for EACH delivery.',
   'Do NOT invent any numbers, stats, players, fielding details, or history not present in that ball object.',
-  'Use exact player names from each ball. Respond ONLY with valid JSON: {"lines":[{"seq":<seq>,"line":"..."}]}.',
+  'Use exact player names from each ball. Respond ONLY with raw valid JSON (no markdown fences): {"lines":[{"seq":<seq>,"line":"..."}]}.',
 ].join(' ');
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
 
 export function createBatchCommentaryGenerator(options: {
   groqApiKey?: string;
@@ -382,7 +388,7 @@ export function createBatchCommentaryGenerator(options: {
 }): CommentaryBatchGeneratorFn {
   const maxRpm = options.maxCallsPerMinute ?? DEFAULT_COMMENTARY_AI_RPM;
   const maxRpd = options.maxCallsPerDay ?? DEFAULT_COMMENTARY_AI_RPD;
-  const timeoutMs = options.timeoutMs ?? 4_000;
+  const timeoutMs = options.timeoutMs ?? 10_000;
   const fetchFn = options.fetchImpl ?? fetch;
   const nowFn = options.nowFn ?? Date.now;
   const budget = options.budget ?? sharedAiBudget;
@@ -500,7 +506,7 @@ export function createBatchCommentaryGenerator(options: {
             contents: [{ role: 'user', parts: [{ text: payload }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 450,
+              maxOutputTokens: 1024,
               responseMimeType: 'application/json',
             },
           }),
@@ -517,7 +523,7 @@ export function createBatchCommentaryGenerator(options: {
           return fallbackAll(`http_${res.status}`, code);
         }
         const data = (await res.json()) as {
-          candidates?: { content?: { parts?: { text?: string }[] } }[];
+          candidates?: { finishReason?: string; content?: { parts?: { text?: string }[] } }[];
           usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
         };
         if (data.usageMetadata) {
@@ -527,10 +533,18 @@ export function createBatchCommentaryGenerator(options: {
             total_tokens: data.usageMetadata.totalTokenCount,
           });
         }
+        if (data.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
+          logAiFailure('commentary', provider, {
+            status: 200,
+            code: 'max_tokens',
+            elapsedMs: performance.now() - startedAt,
+          });
+          return fallbackAll('max_tokens');
+        }
         rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
       }
 
-      const parsed = batchResponseSchema.safeParse(JSON.parse(rawText));
+      const parsed = batchResponseSchema.safeParse(JSON.parse(stripJsonCodeFences(rawText)));
       if (!parsed.success) {
         logAiFailure('commentary', provider, {
           status: 200,

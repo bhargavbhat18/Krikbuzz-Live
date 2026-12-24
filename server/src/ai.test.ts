@@ -806,3 +806,51 @@ test('Ask and chat moderation fall back to the other provider when primary hits 
   // Groq was already in 60s cooldown, so moderation went straight to Gemini.
   assert.deepEqual(called, ['groq', 'gemini', 'gemini']);
 });
+
+test('batch Gemini commentary strips JSON fences, uses >=1024 maxOutputTokens, and keeps fact check strict', async () => {
+  const balls = buildBalls([
+    { runs: 0, extra: null, wicket: false },
+    { runs: 4, extra: null, wicket: false },
+    { runs: 1, extra: null, wicket: false },
+    { runs: 0, extra: null, wicket: false },
+    { runs: 6, extra: null, wicket: false },
+    { runs: 1, extra: null, wicket: false },
+  ]);
+  let sentMaxOutputTokens = 0;
+
+  const gen = createBatchCommentaryGenerator({
+    geminiApiKey: 'fake-gemini',
+    provider: 'gemini',
+    budget: createAiBudget(),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      sentMaxOutputTokens = body.generationConfig?.maxOutputTokens ?? 0;
+      const lines = balls.map((b, i) => ({
+        seq: b.seq,
+        line:
+          i === 1
+            ? `${b.striker} hits 99 runs!` // hallucination must still be rejected!
+            : `${b.striker} faces ${b.bowler}. Score ${b.runs}/${b.wickets}.`,
+      }));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: { parts: [{ text: '```json\n' + JSON.stringify({ lines }) + '\n```' }] },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const result = await gen('demo', balls);
+  assert.ok(sentMaxOutputTokens >= 1024, `expected maxOutputTokens >= 1024, got ${sentMaxOutputTokens}`);
+  assert.equal(result.length, 6);
+  assert.equal(result[0].source, 'ai');
+  assert.equal(result[1].source, 'template'); // strict fact check unchanged!
+  assert.equal(result[2].source, 'ai');
+  assert.equal(result[5].source, 'ai');
+});
